@@ -79,6 +79,9 @@ dependencies {
     testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
     testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.11.4"
     testImplementation "net.caffeinemc:sodium-fabric-api:${project.sodium_api_version}"
+    if (project.minecraft_version == '26.3') {
+        testImplementation "maven.modrinth:iris:${project.iris_version}"
+    }
 }
 
 // Client adapters are tested with real off-heap vertex buffers without launching the game.

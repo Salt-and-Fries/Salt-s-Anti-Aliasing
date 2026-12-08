@@ -925,6 +925,7 @@ float2 SMAAAreaDiag(SMAATexture2D(areaTex), float2 dist, float2 e, float offset)
  */
 float2 SMAACalculateDiagWeights(SMAATexture2D(edgesTex), SMAATexture2D(areaTex), float2 texcoord, float2 e, float4 subsampleIndices) {
     float2 weights = float2(0.0, 0.0);
+    if (SMAA_MAX_SEARCH_STEPS_DIAG <= 0) return weights;
 
     // Search for the line ends:
     float4 d;

@@ -17,6 +17,7 @@ import net.minecraft.client.renderer.GameRenderer;
 import org.betterLostItems.salts_anti_aliasing.SaltsAntiAliasing;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingConfig;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingMode;
+import org.betterLostItems.salts_anti_aliasing.client.config.XessQualityPreset;
 import org.betterLostItems.salts_anti_aliasing.client.metrics.MetricsDiagnostics;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.xess.XessOptimalSettings;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.xess.XessRuntime;
@@ -38,7 +39,9 @@ public final class VulkanSceneXessController {
     private static final String SCENE_TARGET_LABEL = "Salt's XeSS Scene";
     private static final String MOTION_VECTOR_TARGET_LABEL = "Salt's XeSS Motion Vectors";
 
-    private String lastConfiguration;
+    private record Configuration(XessQualityPreset quality, GpuFormat format, int width, int height) {}
+
+    private Configuration lastConfiguration;
     public void retry() { disabledAfterFailure=false; resetHistoryPending=true; }
     public RenderTarget motionTarget() { return motionVectorTarget; }
     private final NativeFeatureRetirement retirement=new NativeFeatureRetirement();
@@ -74,13 +77,13 @@ public final class VulkanSceneXessController {
         destroyResourcesIfPending();
         clearFrameState();
 
-        String configuration=config.mode+":"+config.xessQualityPreset+":"+gameRenderer.mainRenderTarget().getColorTexture().getFormat()+":"+gameRenderer.mainRenderTarget().width+"x"+gameRenderer.mainRenderTarget().height;
-        if (!configuration.equals(lastConfiguration)) { retry(); lastConfiguration=configuration; }
-        if (config.mode != AntiAliasingMode.XESS_SUPER_RESOLUTION) { destroyResources(); retirement.inactive(()->XessRuntime.instance().releaseRenderResources()); return; }
-        retirement.active();
-        if (disabledAfterFailure || !XessRuntime.instance().isReady()) {
+        if (config.mode != AntiAliasingMode.XESS_SUPER_RESOLUTION) {
+            lastConfiguration = null;
+            destroyResources();
+            retirement.inactive(() -> XessRuntime.instance().releaseRenderResources());
             return;
         }
+        retirement.active();
 
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level == null) {
@@ -88,9 +91,17 @@ public final class VulkanSceneXessController {
         }
 
         RenderTarget mainTarget = gameRenderer.mainRenderTarget();
-        if (!mainTarget.hasDepth() || mainTarget.width <= 0 || mainTarget.height <= 0) {
+        if (!mainTarget.hasDepth() || mainTarget.getColorTexture() == null || mainTarget.width <= 0 || mainTarget.height <= 0) {
             return;
         }
+        GpuFormat format = mainTarget.getColorTexture().getFormat();
+        if (lastConfiguration == null || lastConfiguration.quality() != config.xessQualityPreset
+                || lastConfiguration.format() != format || lastConfiguration.width() != mainTarget.width
+                || lastConfiguration.height() != mainTarget.height) {
+            retry();
+            lastConfiguration = new Configuration(config.xessQualityPreset, format, mainTarget.width, mainTarget.height);
+        }
+        if (disabledAfterFailure || !XessRuntime.instance().isReady()) return;
 
         try {
             optimalSettings = XessRuntime.instance().queryOptimalSettings(
@@ -274,7 +285,6 @@ public final class VulkanSceneXessController {
             return endResult;
         }
         vulkanCommandEncoder.execute(commandBuffer);
-        vulkanCommandEncoder.submit();
         return result;
     }
 

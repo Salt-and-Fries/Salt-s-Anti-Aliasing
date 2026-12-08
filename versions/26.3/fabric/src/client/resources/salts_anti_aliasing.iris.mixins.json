@@ -1,0 +1,10 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "org.betterLostItems.salts_anti_aliasing.mixin.client.iris",
+  "plugin": "org.betterLostItems.salts_anti_aliasing.client.compat.iris.IrisMixinPlugin",
+  "compatibilityLevel": "JAVA_25",
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

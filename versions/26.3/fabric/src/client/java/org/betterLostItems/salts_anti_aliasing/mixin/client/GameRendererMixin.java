@@ -64,8 +64,9 @@ public abstract class GameRendererMixin {
     @ModifyArgs(method = "renderItemInHand", at = @At(value = "INVOKE", target =
             "Lcom/mojang/renderpearl/api/commands/CommandEncoder;createRenderPass(Ljava/util/function/Supplier;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/Optional;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/OptionalDouble;)Lcom/mojang/renderpearl/api/commands/RenderPass;"))
     private void saltsAntiAliasing$handAttachments(Args args) {
-        RenderTarget hand = org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanHandAaController
-                .instance().begin((GameRenderer) (Object) this, args.get(1), args.get(3));
+        var runtime = org.betterLostItems.salts_anti_aliasing.client.SaltsAntiAliasingClient.runtimeOrNull();
+        if (runtime == null) return;
+        RenderTarget hand = runtime.beginHandAntiAliasing((GameRenderer) (Object) this, args.get(1), args.get(3));
         if (hand != null) {
             args.set(1, hand.getColorTextureView());
             args.set(3, hand.getDepthTextureView());

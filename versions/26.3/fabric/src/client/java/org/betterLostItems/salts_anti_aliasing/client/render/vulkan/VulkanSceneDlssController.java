@@ -17,6 +17,9 @@ import net.minecraft.client.renderer.GameRenderer;
 import org.betterLostItems.salts_anti_aliasing.SaltsAntiAliasing;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingConfig;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingMode;
+import org.betterLostItems.salts_anti_aliasing.client.config.DlssColorInput;
+import org.betterLostItems.salts_anti_aliasing.client.config.DlssModelPreset;
+import org.betterLostItems.salts_anti_aliasing.client.config.DlssQualityPreset;
 import org.betterLostItems.salts_anti_aliasing.client.metrics.MetricsDiagnostics;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.dlss.DlssEvaluateParameters;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.dlss.DlssOptimalSettings;
@@ -41,7 +44,10 @@ public final class VulkanSceneDlssController {
     private static final String MOTION_VECTOR_TARGET_LABEL = "Salt's DLSS Motion Vectors";
     private static final Vector4f ZERO = new Vector4f(0.0f, 0.0f, 0.0f, 0.0f);
 
-    private String lastConfiguration;
+    private record Configuration(DlssQualityPreset quality, DlssModelPreset model, DlssColorInput color,
+            GpuFormat format, int width, int height) {}
+
+    private Configuration lastConfiguration;
     public void retry() { disabledAfterFailure=false; resetHistoryPending=true; }
     public RenderTarget motionTarget() { return motionVectorTarget; }
     private final NativeFeatureRetirement retirement=new NativeFeatureRetirement();
@@ -78,13 +84,13 @@ public final class VulkanSceneDlssController {
         destroyResourcesIfPending();
         clearFrameState();
 
-        String configuration=config.mode+":"+config.dlssQualityPreset+":"+config.tuning.dlssModel+":"+config.tuning.dlssColorInput+":"+gameRenderer.mainRenderTarget().getColorTexture().getFormat()+":"+gameRenderer.mainRenderTarget().width+"x"+gameRenderer.mainRenderTarget().height;
-        if (!configuration.equals(lastConfiguration)) { retry(); lastConfiguration=configuration; }
-        if (config.mode != AntiAliasingMode.DLSS_SUPER_RESOLUTION) { destroyResources(); retirement.inactive(()->DlssRuntime.instance().releaseRenderResources()); return; }
-        retirement.active();
-        if (disabledAfterFailure || !DlssRuntime.instance().isReady()) {
+        if (config.mode != AntiAliasingMode.DLSS_SUPER_RESOLUTION) {
+            lastConfiguration = null;
+            destroyResources();
+            retirement.inactive(() -> DlssRuntime.instance().releaseRenderResources());
             return;
         }
+        retirement.active();
 
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level == null) {
@@ -92,13 +98,23 @@ public final class VulkanSceneDlssController {
         }
 
         RenderTarget mainTarget = gameRenderer.mainRenderTarget();
-        if (!mainTarget.hasDepth() || mainTarget.width <= 0 || mainTarget.height <= 0) {
+        if (!mainTarget.hasDepth() || mainTarget.getColorTexture() == null || mainTarget.width <= 0 || mainTarget.height <= 0) {
             return;
         }
+        GpuFormat format = mainTarget.getColorTexture().getFormat();
+        if (lastConfiguration == null || lastConfiguration.quality() != config.dlssQualityPreset
+                || lastConfiguration.model() != config.tuning.dlssModel || lastConfiguration.color() != config.tuning.dlssColorInput
+                || lastConfiguration.format() != format || lastConfiguration.width() != mainTarget.width
+                || lastConfiguration.height() != mainTarget.height) {
+            retry();
+            lastConfiguration = new Configuration(config.dlssQualityPreset, config.tuning.dlssModel,
+                    config.tuning.dlssColorInput, format, mainTarget.width, mainTarget.height);
+        }
+        if (disabledAfterFailure || !DlssRuntime.instance().isReady()) return;
 
         try {
             boolean requestedLinear = config.tuning.dlssColorInput.linear(
-                    mainTarget.getColorTexture().getFormat().name().contains("FLOAT"));
+                    format.name().contains("FLOAT"));
             if (sceneTarget != null && requestedLinear != linearColor) {
                 // Streamline does not recreate a feature for an HDR-flag-only change.
                 // Retire all submitted work before releasing that feature and its textures.
@@ -318,7 +334,7 @@ public final class VulkanSceneDlssController {
             return endResult;
         }
         vulkanCommandEncoder.execute(commandBuffer);
-        vulkanCommandEncoder.submit();
+        // RenderPearl submits reconstruction and its dependent color copy with the frame.
         return result;
     }
 
@@ -375,11 +391,13 @@ public final class VulkanSceneDlssController {
             return;
         }
 
-        VulkanMotionVectorRenderer.dlss().render(
+        if (!VulkanMotionVectorRenderer.dlss().render(
                 sceneTarget,
                 motionVectorTarget,
                 VulkanSceneTemporalController.instance()
-        );
+        )) {
+            clearMotionVectors();
+        }
         VulkanParticleMotionRenderer.render(sceneTarget, motionVectorTarget, VulkanSceneTemporalController.instance());
     }
 

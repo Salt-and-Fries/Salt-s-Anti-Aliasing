@@ -9,6 +9,8 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import org.betterLostItems.salts_anti_aliasing.SaltsAntiAliasing;
+import org.betterLostItems.salts_anti_aliasing.client.compat.LoadedMods;
+import org.betterLostItems.salts_anti_aliasing.client.compat.iris.IrisAaCompatibility;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingMode;
 import org.betterLostItems.salts_anti_aliasing.client.debug.EdgeDebugHud;
 import org.betterLostItems.salts_anti_aliasing.client.metrics.MetricsDiagnostics;
@@ -81,6 +83,9 @@ public final class SaltsAntiAliasingClient implements ClientModInitializer {
                 }
             }
         });
+        if (LoadedMods.irisAaSupported()) {
+            ClientTickEvents.END_CLIENT_TICK.register(IrisAaCompatibility::update);
+        }
 
         SaltsAntiAliasing.LOGGER.info("Client foundation initialized with {}", renderRuntime.describePlan());
         MetricsDiagnostics.info("lifecycle", "client_initialized", MetricsDiagnostics.fields(

@@ -1,14 +1,19 @@
 package org.betterLostItems.salts_anti_aliasing.mixin.client;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import org.betterLostItems.salts_anti_aliasing.client.platform.modern.ModernMinecraftHooks;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneFsrController;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneMsaaController;
+import org.joml.Vector4f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -24,6 +29,13 @@ import java.util.OptionalDouble;
  */
 @Mixin(LevelRenderer.class)
 public abstract class LevelRendererMixin {
+    @Inject(method = "render", at = @At("HEAD"))
+    private void saltsAntiAliasing$captureRenderedView(GraphicsResourceAllocator allocator, boolean renderOutline,
+            CameraRenderState camera, GpuBufferSlice fog, Vector4f fogColor, boolean renderSky,
+            boolean consistentDepthRequired, CallbackInfo callbackInfo) {
+        ModernMinecraftHooks.captureTemporalView(camera);
+    }
+
     @Shadow
     private void executeClassicTransparency(
             ChunkSectionsToRender sections, FeatureRenderDispatcher.PreparedFrame frame, RenderPass pass

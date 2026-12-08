@@ -14,9 +14,11 @@ import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import org.betterLostItems.salts_anti_aliasing.SaltsAntiAliasing;
+import org.betterLostItems.salts_anti_aliasing.client.compat.LoadedMods;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingConfig;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingMode;
 import org.betterLostItems.salts_anti_aliasing.client.config.MsaaSampleLevel;
+import org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth;
 import org.betterLostItems.salts_anti_aliasing.client.metrics.MetricsDiagnostics;
 import org.betterLostItems.salts_anti_aliasing.mixin.client.GpuDeviceAccessor;
 import org.lwjgl.system.MemoryStack;
@@ -41,6 +43,8 @@ public final class VulkanSceneMsaaController {
     private RenderTarget mainTarget;
     private GpuTextureView transparencyDepthView;
     private int msaaTargetSamples = 1;
+    private VulkanDevice allocationDevice;
+    private int allocationRequestedSamples;
     private int lastReportedRequestedSamples;
     private int lastReportedActualSamples;
     private int failedWidth = -1;
@@ -51,7 +55,10 @@ public final class VulkanSceneMsaaController {
     private VulkanSceneMsaaController() {
     }
 
-    public long allocatedTargetBytes() { return VulkanOwnedTargetMemory.bytes(msaaTarget); }
+    public long allocatedTargetBytes() {
+        long irisBytes = LoadedMods.irisAaSupported() ? IrisMsaaPasses.allocatedBytes() : 0L;
+        return VulkanOwnedTargetMemory.bytes(msaaTarget) + irisBytes;
+    }
 
     public static VulkanSceneMsaaController instance() {
         return INSTANCE;
@@ -64,6 +71,13 @@ public final class VulkanSceneMsaaController {
         clearFrameState();
 
         if (config.mode != AntiAliasingMode.MSAA) {
+            leaveMsaaMode();
+            return;
+        }
+        if (LoadedMods.irisShaderPackActive()) {
+            if (!LoadedMods.irisAaSupported()) {
+                RenderingHealth.failure(AntiAliasingMode.MSAA, "this Iris version has no MSAA integration");
+            }
             leaveMsaaMode();
             return;
         }
@@ -212,7 +226,7 @@ public final class VulkanSceneMsaaController {
         return true;
     }
 
-    private int ensureMsaaTargetWithFallback(
+    private void ensureMsaaTargetWithFallback(
             int width,
             int height,
             boolean useDepth,
@@ -220,8 +234,16 @@ public final class VulkanSceneMsaaController {
     ) {
         RuntimeException lastFailure = null;
         int requestedSamples = MsaaSampleLevel.clamp(requestedLevel).samples();
+        VulkanDevice device = vulkanDevice();
+        if (allocationDevice != null && allocationDevice != device) {
+            destroyResources();
+        }
+        if (msaaTarget != null && allocationRequestedSamples == requestedSamples
+                && msaaTarget.width == width && msaaTarget.height == height && msaaTarget.hasDepth() == useDepth) {
+            return;
+        }
         int supportedSamples = VulkanMsaaCapabilities.bestSupportedSceneSamples(
-                vulkanDevice(),
+                device,
                 GpuFormat.RGBA8_UNORM,
                 useDepth,
                 requestedSamples
@@ -239,8 +261,10 @@ public final class VulkanSceneMsaaController {
 
             try {
                 ensureMsaaTarget(width, height, useDepth, samples);
+                allocationDevice = device;
+                allocationRequestedSamples = requestedSamples;
                 reportSampleFallback(requestedSamples, samples, supportedSamples, lastFailure);
-                return samples;
+                return;
             } catch (RuntimeException exception) {
                 lastFailure = exception;
                 MetricsDiagnostics.warnOnce(
@@ -570,6 +594,7 @@ public final class VulkanSceneMsaaController {
         failedHeight = -1;
         failedUseDepth = false;
         failedRequestedSamples = -1;
+        allocationRequestedSamples = 0;
     }
 
     private void destroyResources() {
@@ -587,6 +612,8 @@ public final class VulkanSceneMsaaController {
             msaaTarget = null;
         }
         msaaTargetSamples = 1;
+        allocationDevice = null;
+        allocationRequestedSamples = 0;
     }
 
     private void clearFrameState() {

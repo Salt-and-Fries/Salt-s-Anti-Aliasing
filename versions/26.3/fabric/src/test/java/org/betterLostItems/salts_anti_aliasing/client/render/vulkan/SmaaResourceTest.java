@@ -28,11 +28,14 @@ final class SmaaResourceTest {
     @Test
     void referenceShaderContainsTheCompleteSmaaOneXPipeline() throws IOException {
         byte[] shaderBytes = readResourceBytes(RESOURCE_ROOT + "shaders/include/smaa.glsl");
-        String shader = new String(shaderBytes, StandardCharsets.UTF_8);
+        String shader = new String(shaderBytes, StandardCharsets.UTF_8).replace("\r\n", "\n");
+        String zeroStepGuard = "    if (SMAA_MAX_SEARCH_STEPS_DIAG <= 0) return weights;\n";
+        assertEquals(1, occurrences(shader, zeroStepGuard));
+        assertTrue(shader.contains("float2 weights = float2(0.0, 0.0);\n" + zeroStepGuard));
 
         assertEquals(
                 NORMALIZED_REFERENCE_SHADER_SHA256,
-                sha256(shader.replace("\r\n", "\n").getBytes(StandardCharsets.UTF_8))
+                sha256(shader.replace(zeroStepGuard, "").getBytes(StandardCharsets.UTF_8))
         );
         assertTrue(shader.contains(PINNED_REFERENCE_COMMIT));
         assertTrue(shader.contains("SMAAColorEdgeDetectionPS"));

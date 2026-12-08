@@ -126,6 +126,7 @@ prism {
             dependencies {
                 compileOnly("com.terraformersmc:modmenu:${providers.gradleProperty("modmenu_version").get()}")
                 compileOnly("net.caffeinemc:sodium-fabric-api:${providers.gradleProperty("sodium_api_version").get()}")
+                compileOnly("maven.modrinth:iris:${providers.gradleProperty("iris_version").get()}")
             }
             rawLoom {
                 splitEnvironmentSourceSets()

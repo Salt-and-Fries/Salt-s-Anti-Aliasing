@@ -16,7 +16,9 @@ import org.lwjgl.vulkan.VK12;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDependencyInfo;
 import org.lwjgl.vulkan.VkImageBlit;
+import org.lwjgl.vulkan.VkImageCopy;
 import org.lwjgl.vulkan.VkImageMemoryBarrier2;
+import org.lwjgl.vulkan.VkImageSubresourceLayers;
 
 /**
  * Performs synchronized Vulkan color blits between Minecraft render targets.
@@ -36,7 +38,7 @@ public final class VulkanColorBlitter {
 
         GpuTexture sourceTexture = source.getColorTexture();
         GpuTexture destinationTexture = destination.getColorTexture();
-        if (sourceTexture == null || destinationTexture == null) {
+        if (sourceTexture == null || destinationTexture == null || sourceTexture == destinationTexture) {
             return;
         }
         if (!(sourceTexture instanceof VulkanGpuTexture sourceVulkanTexture)
@@ -60,31 +62,24 @@ public final class VulkanColorBlitter {
             VkCommandBuffer commandBuffer = encoder.allocateAndBeginTransientCommandBuffer();
             transferBarrier(commandBuffer, stack, sourceVulkanTexture, destinationVulkanTexture);
 
-            VkImageBlit.Buffer region = VkImageBlit.calloc(1, stack);
-            region.srcSubresource()
-                    .aspectMask(VK12.VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(0)
-                    .baseArrayLayer(0)
-                    .layerCount(1);
-            region.dstSubresource()
-                    .aspectMask(VK12.VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(0)
-                    .baseArrayLayer(0)
-                    .layerCount(1);
-            region.srcOffsets(0).set(0, 0, 0);
-            region.srcOffsets(1).set(source.width, source.height, 1);
-            region.dstOffsets(0).set(0, flipY ? destination.height : 0, 0);
-            region.dstOffsets(1).set(destination.width, flipY ? 0 : destination.height, 1);
-
-            VK12.vkCmdBlitImage(
-                    commandBuffer,
-                    sourceVulkanTexture.vkImage(),
-                    VK12.VK_IMAGE_LAYOUT_GENERAL,
-                    destinationVulkanTexture.vkImage(),
-                    VK12.VK_IMAGE_LAYOUT_GENERAL,
-                    region,
-                    VK12.VK_FILTER_LINEAR
-            );
+            if (!flipY && source.width == destination.width && source.height == destination.height
+                    && sourceTexture.getFormat() == destinationTexture.getFormat()) {
+                VkImageCopy.Buffer region = VkImageCopy.calloc(1, stack);
+                colorLayer(region.srcSubresource());
+                colorLayer(region.dstSubresource());
+                region.extent().set(source.width, source.height, 1);
+                VK12.vkCmdCopyImage(commandBuffer, sourceVulkanTexture.vkImage(), VK12.VK_IMAGE_LAYOUT_GENERAL,
+                        destinationVulkanTexture.vkImage(), VK12.VK_IMAGE_LAYOUT_GENERAL, region);
+            } else {
+                VkImageBlit.Buffer region = VkImageBlit.calloc(1, stack);
+                colorLayer(region.srcSubresource());
+                colorLayer(region.dstSubresource());
+                region.srcOffsets(1).set(source.width, source.height, 1);
+                region.dstOffsets(0).set(0, flipY ? destination.height : 0, 0);
+                region.dstOffsets(1).set(destination.width, flipY ? 0 : destination.height, 1);
+                VK12.vkCmdBlitImage(commandBuffer, sourceVulkanTexture.vkImage(), VK12.VK_IMAGE_LAYOUT_GENERAL,
+                        destinationVulkanTexture.vkImage(), VK12.VK_IMAGE_LAYOUT_GENERAL, region, VK12.VK_FILTER_LINEAR);
+            }
             completedBarrier(commandBuffer, stack, sourceVulkanTexture, destinationVulkanTexture);
             int endResult = VK12.vkEndCommandBuffer(commandBuffer);
             if (endResult != VK12.VK_SUCCESS) {
@@ -104,6 +99,10 @@ public final class VulkanColorBlitter {
             }
             encoder.execute(commandBuffer);
         }
+    }
+
+    private static void colorLayer(VkImageSubresourceLayers layers) {
+        layers.aspectMask(VK12.VK_IMAGE_ASPECT_COLOR_BIT).layerCount(1);
     }
 
     private static void transferBarrier(

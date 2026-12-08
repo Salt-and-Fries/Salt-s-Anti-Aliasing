@@ -1,7 +1,9 @@
 package org.betterLostItems.salts_anti_aliasing.client.render.common;
 
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.renderpearl.api.device.DeviceInfo;
 import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
@@ -29,11 +31,14 @@ import org.betterLostItems.salts_anti_aliasing.client.render.api.RenderBackend;
 import org.betterLostItems.salts_anti_aliasing.client.render.api.RenderBackendType;
 import org.betterLostItems.salts_anti_aliasing.client.render.api.RenderCapability;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanRenderBackend;
+import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanHandAaController;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneDlssController;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneFsrController;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneMsaaController;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanScenePostProcessor;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneScaleController;
+import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneTemporalController;
+import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanTextureDetail;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.dlss.DlssRuntime;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.dlss.DlssRuntimeStatus;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.fsr.FsrRuntime;
@@ -59,6 +64,7 @@ public final class RenderRuntime {
     private final PerformanceMetricsRecorder performanceMetricsRecorder;
     private PipelinePlan currentPlan;
     private boolean rebuildPipelineWhenBackendReady;
+    private AntiAliasingConfig renderFrameConfig;
 
     private RenderRuntime(
             ConfigManager configManager,
@@ -249,7 +255,7 @@ public final class RenderRuntime {
         if (!canUseAntiAliasing()) {
             return false;
         }
-        return switch (activeMode()) {
+        return switch (renderFrameConfig == null ? activeMode() : renderFrameConfig.mode) {
             case TAA -> scenePostProcessor.isTemporalResolveAvailable();
             case XESS_SUPER_RESOLUTION -> VulkanSceneXessController.instance().overrideMainTarget() != null;
             case SGSR2_SUPER_RESOLUTION -> VulkanSceneSgsrController.instance().overrideMainTarget() != null;
@@ -258,6 +264,22 @@ public final class RenderRuntime {
                     VulkanSceneFsrController.instance().overrideMainTarget() != null;
             default -> false;
         };
+    }
+
+    public void prepareTemporalJitter(GameRenderer gameRenderer) {
+        AntiAliasingConfig config = configForRenderFrame();
+        RenderTarget target = gameRenderer.mainRenderTarget();
+        VulkanTextureDetail.beginScene(config, target.width, gameRenderer.gameRenderState().windowRenderState.width);
+        var temporal = VulkanSceneTemporalController.instance();
+        boolean temporalActive = isTemporalRenderingActive();
+        if (temporalActive) temporal.configureTuning(config.tuning);
+        int phaseCount = switch (config.mode) {
+            case DLSS_SUPER_RESOLUTION -> VulkanSceneDlssController.instance().activeJitterPhaseCount();
+            case XESS_SUPER_RESOLUTION -> VulkanSceneXessController.instance().activeJitterPhaseCount();
+            case SGSR2_SUPER_RESOLUTION -> VulkanSceneSgsrController.instance().activeJitterPhaseCount();
+            default -> VulkanSceneFsrController.instance().activeJitterPhaseCount();
+        };
+        temporal.prepareFrameJitter(temporalActive, target.width, target.height, phaseCount, config.mode);
     }
 
     /**
@@ -485,7 +507,7 @@ public final class RenderRuntime {
             return;
         }
 
-        AntiAliasingConfig config = effectiveConfigSnapshot();
+        AntiAliasingConfig config = configForRenderFrame();
         scenePostProcessor.applyFinalEffects(gameRenderer, config);
         VulkanSceneFsrController.instance().captureFrameGenerationHudlessColor();
     }
@@ -494,9 +516,21 @@ public final class RenderRuntime {
 
     /** Finish the FG world input before native-resolution hand color is drawn over it. */
     public void beforeHandRendering(GameRenderer renderer) {
-        if (!effectiveConfigSnapshot().mode.usesFsrFrameGeneration()) return;
+        if (!configForRenderFrame().mode.usesFsrFrameGeneration()) return;
         applyScenePostProcessing(renderer);
         frameGenerationPostEffectsApplied = true;
+    }
+
+    public RenderTarget beginHandAntiAliasing(GameRenderer renderer, GpuTextureView color, GpuTextureView depth) {
+        return VulkanHandAaController.instance().begin(renderer, color, depth, configForRenderFrame());
+    }
+
+    public void finishRenderFrame() {
+        renderFrameConfig = null;
+    }
+
+    private AntiAliasingConfig configForRenderFrame() {
+        return renderFrameConfig == null ? effectiveConfigSnapshot() : renderFrameConfig;
     }
 
     public void maintainWithoutWorld(GameRenderer renderer) {
@@ -559,8 +593,7 @@ public final class RenderRuntime {
     public void beginSceneRendering(GameRenderer gameRenderer) {
         frameGenerationPostEffectsApplied = false;
         rebuildPipelineIfBackendReady();
-        AntiAliasingConfig config = effectiveConfigSnapshot();
-        VulkanSceneMsaaController.instance().beginSceneRendering(gameRenderer, config);
+        AntiAliasingConfig config = renderFrameConfig = effectiveConfigSnapshot();
         if (retryRequested) {
             retryRequested=false;
             scenePostProcessor.retry();
@@ -575,6 +608,7 @@ public final class RenderRuntime {
         org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanGpuProfiler.beginFrame();
         scenePostProcessor.maintain(config);
         org.betterLostItems.salts_anti_aliasing.client.render.vulkan.EntityMotionGeometry.beginFrame(config);
+        VulkanSceneMsaaController.instance().beginSceneRendering(gameRenderer, config);
         VulkanSceneDlssController.instance().beginSceneRendering(gameRenderer, config);
         VulkanSceneXessController.instance().beginSceneRendering(gameRenderer, config);
         VulkanSceneSgsrController.instance().beginSceneRendering(gameRenderer, config);
@@ -586,7 +620,7 @@ public final class RenderRuntime {
         org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanTextureDetail.endScene();
         org.betterLostItems.salts_anti_aliasing.client.render.vulkan.EntityMotionGeometry.endWorldCapture();
         rebuildPipelineIfBackendReady();
-        AntiAliasingConfig config = effectiveConfigSnapshot();
+        AntiAliasingConfig config = configForRenderFrame();
         VulkanSceneMsaaController.instance().endSceneRendering(gameRenderer, config);
         VulkanSceneDlssController.instance().endSceneRendering(gameRenderer, config);
         VulkanSceneXessController.instance().endSceneRendering(gameRenderer, config);

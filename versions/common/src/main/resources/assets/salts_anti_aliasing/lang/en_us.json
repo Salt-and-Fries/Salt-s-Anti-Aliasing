@@ -140,6 +140,7 @@
   "options.salts_anti_aliasing.tuning.taa_history_filter": "TAA history reconstruction",
   "options.salts_anti_aliasing.tuning.taa_history_filter.tooltip": "Catmull-Rom preserves more detail; bilinear is cheaper and softer.",
   "options.salts_anti_aliasing.tuning.entity_motion": "Correct moving-entity motion",
+  "options.salts_anti_aliasing.iris.aa_locked": "Disabled while Salt's Anti Aliasing is active. Turn off Salt's AA to restore this shader-pack setting.",
   "options.salts_anti_aliasing.tuning.entity_motion.tooltip": "Account for moving entities during temporal reprojection. Shared by temporal methods. Disable for comparison or troubleshooting.",
   "options.salts_anti_aliasing.tuning.reactive_strength": "Temporal color-change response",
   "options.salts_anti_aliasing.tuning.reactive_strength.tooltip": "Strength of additional history rejection for unexplained color changes, animated textures and moving surfaces. Shared by DLSS and FSR.",

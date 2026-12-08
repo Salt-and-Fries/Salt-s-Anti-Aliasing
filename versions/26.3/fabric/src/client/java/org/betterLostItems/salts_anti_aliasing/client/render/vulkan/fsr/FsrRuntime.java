@@ -166,7 +166,7 @@ public final class FsrRuntime {
             int outputHeight
     ) {
         FsrOptimalSettings settings = bridge.queryOptimalSettings(preset, outputWidth, outputHeight);
-        MetricsDiagnostics.infoOnce(
+        if (MetricsDiagnostics.enabled()) MetricsDiagnostics.infoOnce(
                 "fsr.optimal-settings." + preset + "." + outputWidth + "x" + outputHeight,
                 "fsr.runtime",
                 "optimal_settings_queried",

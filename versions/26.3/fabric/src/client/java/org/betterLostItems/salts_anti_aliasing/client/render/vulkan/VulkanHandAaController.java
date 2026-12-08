@@ -13,7 +13,6 @@ import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import org.betterLostItems.salts_anti_aliasing.SaltsAntiAliasing;
-import org.betterLostItems.salts_anti_aliasing.client.SaltsAntiAliasingClient;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingConfig;
 import org.betterLostItems.salts_anti_aliasing.mixin.client.GpuDeviceAccessor;
 import java.util.Optional;
@@ -42,8 +41,6 @@ public final class VulkanHandAaController {
 
     public void maintain(AntiAliasingConfig config) {
         Minecraft mc = Minecraft.getInstance();
-        var runtime = SaltsAntiAliasingClient.runtimeOrNull();
-        if (runtime != null) config = runtime.effectiveConfigSnapshot();
         if (!enabled(config) || mc.level == null || mc.player == null || mc.player.isSpectator()
                 || !mc.options.getCameraType().isFirstPerson() || mc.gui.hud.isHidden()) {
             release();
@@ -52,11 +49,8 @@ public final class VulkanHandAaController {
     }
 
     /** Called only when vanilla actually opens a first-person hand render pass. */
-    public RenderTarget begin(GameRenderer renderer, GpuTextureView color, GpuTextureView depth) {
+    public RenderTarget begin(GameRenderer renderer, GpuTextureView color, GpuTextureView depth, AntiAliasingConfig config) {
         destination = null;
-        var runtime = SaltsAntiAliasingClient.runtimeOrNull();
-        if (runtime == null) return null;
-        AntiAliasingConfig config = runtime.effectiveConfigSnapshot();
         if (!enabled(config)) return null;
         RenderTarget main = renderer.mainRenderTarget();
         // Other presentation targets (for example a 3D HUD) retain vanilla's attachment pairing.

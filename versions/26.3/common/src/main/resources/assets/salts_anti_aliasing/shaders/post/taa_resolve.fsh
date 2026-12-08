@@ -152,21 +152,29 @@ void main() {
     }
 
     float historyDepth = texture(HistoryDepthSampler, historyUv + previousJitterUv).r;
-    float expectedHistoryDepth = previousNdc.z;
-    float depthScale = max(max(abs(historyDepth), abs(expectedHistoryDepth)), 0.0001);
-    float relativeDepthError = abs(historyDepth - expectedHistoryDepth) / depthScale;
-    // Validate the footprint covered by the previous jittered depth sample. A thin
-    // edge can move between adjacent depth texels without being a disocclusion.
-    for(int y=0;y<2;++y)for(int x=0;x<2;++x) {
-        float d=texture(HistoryDepthSampler,historyUv+previousJitterUv+(vec2(x,y)-0.5)*texel).r;
-        relativeDepthError=min(relativeDepthError,abs(d-expectedHistoryDepth)/max(max(abs(d),abs(expectedHistoryDepth)),0.0001));
+    float depthConfidence;
+    if (skyPixel) {
+        depthConfidence = historyDepth <= 0.000001 ? 1.0 : 0.0;
+    } else {
+        float expectedHistoryDepth = previousNdc.z;
+        float depthScale = max(max(abs(historyDepth), abs(expectedHistoryDepth)), 0.0001);
+        float relativeDepthError = abs(historyDepth - expectedHistoryDepth) / depthScale;
+        // A thin edge can move between adjacent history texels without disoccluding.
+        for (int y = 0; y < 2; ++y) {
+            for (int x = 0; x < 2; ++x) {
+                float depth = texture(HistoryDepthSampler, historyUv + previousJitterUv + (vec2(x, y) - 0.5) * texel).r;
+                float scale = max(max(abs(depth), abs(expectedHistoryDepth)), 0.0001);
+                relativeDepthError = min(relativeDepthError, abs(depth - expectedHistoryDepth) / scale);
+            }
+        }
+        depthConfidence = 1.0 - smoothstep(0.01, 0.05, relativeDepthError * max(DepthRejection, 0.0001));
     }
-    float depthConfidence = 1.0 - smoothstep(
-        0.01,
-        0.05,
-        relativeDepthError * max(DepthRejection, 0.0001)
-    );
-    if (skyPixel) depthConfidence = historyDepth <= 0.000001 ? 1.0 : 0.0;
+    vec3 currentValue = rgbToYCoCg(currentRgb);
+    bool needsHistoryDiagnostics = ResolveOptions.y >= 5.0 && ResolveOptions.y <= 8.0;
+    if (!needsHistoryDiagnostics && (depthConfidence == 0.0 || BaseHistoryWeight == 0.0)) {
+        fragColor = vec4(max(yCoCgToRgb(currentValue), vec3(0.0)), 0.0);
+        return;
+    }
 
     vec3 neighborhoodMinimum = vec3(100000.0);
     vec3 neighborhoodMaximum = vec3(-100000.0);
@@ -179,7 +187,7 @@ void main() {
                 texel * 0.5,
                 vec2(1.0) - texel * 0.5
             );
-            vec3 sampleValue = rgbToYCoCg(texture(CurrentSampler, sampleUv).rgb);
+            vec3 sampleValue = x == 0 && y == 0 ? currentValue : rgbToYCoCg(texture(CurrentSampler, sampleUv).rgb);
             neighborhoodMinimum = min(neighborhoodMinimum, sampleValue);
             neighborhoodMaximum = max(neighborhoodMaximum, sampleValue);
             neighborhoodMean += sampleValue;
@@ -196,7 +204,6 @@ void main() {
     vec3 historyValue = rgbToYCoCg(ResolveOptions.x > 0.5
             ? sampleHistoryCatmullRom(historyUv) : texture(HistorySampler, historyUv).rgb);
     vec3 clippedHistory = clipToAabb(historyValue, varianceMinimum, varianceMaximum);
-    vec3 currentValue = rgbToYCoCg(currentRgb);
 
     float lumaScale = max(max(abs(currentValue.x), abs(clippedHistory.x)), 0.1);
     float relativeLumaError = abs(currentValue.x - clippedHistory.x) / lumaScale;

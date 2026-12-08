@@ -10,7 +10,6 @@ import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Util;
 import org.betterLostItems.salts_anti_aliasing.client.SaltsAntiAliasingClient;
-import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingMode;
 import org.betterLostItems.salts_anti_aliasing.client.render.common.RenderRuntime;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneDlssController;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneXessController;
@@ -68,29 +67,11 @@ public final class ModernMinecraftHooks {
 
     public static void prepareTemporalJitter(GameRenderer gameRenderer) {
         RenderRuntime runtime = SaltsAntiAliasingClient.runtimeOrNull();
-        boolean temporalActive = runtime != null && runtime.isTemporalRenderingActive();
-        RenderTarget mainTarget = gameRenderer.mainRenderTarget();
-        if(runtime!=null) org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanTextureDetail.beginScene(
-                runtime.effectiveConfigSnapshot(),mainTarget.width,gameRenderer.gameRenderState().windowRenderState.width);
-        if (runtime != null) VulkanSceneTemporalController.instance().configureTuning(runtime.configSnapshot().tuning);
-        int jitterPhaseCount = VulkanSceneFsrController.instance().activeJitterPhaseCount();
-        if (runtime != null && runtime.activeMode() == AntiAliasingMode.DLSS_SUPER_RESOLUTION) {
-            jitterPhaseCount = VulkanSceneDlssController.instance().activeJitterPhaseCount();
-        }
-        if (runtime != null && runtime.activeMode() == AntiAliasingMode.XESS_SUPER_RESOLUTION)
-            jitterPhaseCount = VulkanSceneXessController.instance().activeJitterPhaseCount();
-        if (runtime != null && runtime.activeMode().usesSgsr2QualityControl()) jitterPhaseCount=VulkanSceneSgsrController.instance().activeJitterPhaseCount();
-        VulkanSceneTemporalController.instance().prepareFrameJitter(
-                temporalActive,
-                mainTarget.width,
-                mainTarget.height,
-                jitterPhaseCount,
-                runtime == null ? null : runtime.activeMode()
-        );
+        if (runtime != null) runtime.prepareTemporalJitter(gameRenderer);
     }
 
     /**
-     * Captures and jitters Minecraft's final world projection without mutating shared camera state.
+     * Jitters Minecraft's final world projection without mutating shared camera state.
      */
     public static Matrix4f configureTemporalProjection(
             Matrix4f projectionMatrix,
@@ -103,6 +84,10 @@ public final class ModernMinecraftHooks {
                 cameraRenderState,
                 temporalActive
         );
+    }
+
+    public static void captureTemporalView(CameraRenderState cameraRenderState) {
+        VulkanSceneTemporalController.instance().captureRenderedView(cameraRenderState);
     }
 
     /**
@@ -140,11 +125,16 @@ public final class ModernMinecraftHooks {
      */
     public static void recordRenderedFrame(GameRenderer gameRenderer, boolean renderLevel) {
         RenderRuntime runtime = SaltsAntiAliasingClient.runtimeOrNull();
-        if(runtime!=null) VulkanSceneFsrController.instance().prepareFrameGenerationPresentation();
-        if (runtime != null) runtime.maintainWithoutWorld(gameRenderer);
-        if (runtime != null && renderLevel) {
-            Minecraft minecraft = Minecraft.getInstance();
-            runtime.recordRenderedFrame(minecraft.getFrameTimeNs(), minecraft.getFps());
+        if (runtime == null) return;
+        try {
+            VulkanSceneFsrController.instance().prepareFrameGenerationPresentation();
+            runtime.maintainWithoutWorld(gameRenderer);
+            if (renderLevel) {
+                Minecraft minecraft = Minecraft.getInstance();
+                runtime.recordRenderedFrame(minecraft.getFrameTimeNs(), minecraft.getFps());
+            }
+        } finally {
+            runtime.finishRenderFrame();
         }
     }
 

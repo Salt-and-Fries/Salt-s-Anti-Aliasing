@@ -35,6 +35,10 @@
     {
       "config": "salts_anti_aliasing.client.mixins.json",
       "environment": "client"
+    },
+    {
+      "config": "salts_anti_aliasing.iris.mixins.json",
+      "environment": "client"
     }
   ],
   "depends": {
@@ -44,6 +48,7 @@
     "java": ">=25"
   },
   "suggests": {
+    "iris": "1.12.3",
     "modmenu": "*",
     "sodium": "*"
   }

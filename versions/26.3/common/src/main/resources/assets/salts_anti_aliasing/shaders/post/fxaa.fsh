@@ -204,6 +204,10 @@ void main() {
     // subpixel term may reach the configured 0.75-pixel quality default for
     // isolated single-pixel aliasing, exactly as in FXAA Quality 3.11.
     float pixelOffset = max(edgeOffset, subpixelOffset);
+    if (pixelOffset == 0.0) {
+        fragColor = colorM;
+        return;
+    }
     if (horzSpan) {
         posM.y += pixelOffset * lengthSign;
     } else {

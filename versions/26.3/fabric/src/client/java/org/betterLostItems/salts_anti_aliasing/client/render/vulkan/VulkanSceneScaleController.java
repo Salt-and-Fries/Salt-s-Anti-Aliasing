@@ -45,7 +45,9 @@ public final class VulkanSceneScaleController {
 
     private final CrossFrameResourcePool resourcePool = new CrossFrameResourcePool(3);
     private boolean disabledAfterFailure;
-    private String lastConfiguration;
+    private record Configuration(AntiAliasingMode mode, float scale, int width, int height) {}
+
+    private Configuration lastConfiguration;
     public void retry() { disabledAfterFailure=false; failedSceneSetupSignature=null; }
     private boolean active;
     private TextureTarget sceneTarget;
@@ -82,14 +84,12 @@ public final class VulkanSceneScaleController {
         RenderSystem.assertOnRenderThread();
         clearFrameState();
 
-        String configuration = config.mode+":"+config.sceneRenderScale()+":"+gameRenderer.mainRenderTarget().width+"x"+gameRenderer.mainRenderTarget().height;
-        if (!configuration.equals(lastConfiguration)) { retry(); lastConfiguration=configuration; }
         if (!usesScaledSceneTarget(config.mode)) {
+            lastConfiguration = null;
             failedSceneSetupSignature = null;
             destroyResources(); resourcePool.clear();
             return;
         }
-        if (disabledAfterFailure) return;
         this.activeMode=config.mode;
 
         Minecraft minecraft = Minecraft.getInstance();
@@ -101,18 +101,25 @@ public final class VulkanSceneScaleController {
         if (!mainTarget.hasDepth() || mainTarget.width <= 0 || mainTarget.height <= 0) {
             return;
         }
+        float scale = config.sceneRenderScale();
+        if (lastConfiguration == null || lastConfiguration.mode() != config.mode || lastConfiguration.scale() != scale
+                || lastConfiguration.width() != mainTarget.width || lastConfiguration.height() != mainTarget.height) {
+            retry();
+            lastConfiguration = new Configuration(config.mode, scale, mainTarget.width, mainTarget.height);
+        }
+        if (disabledAfterFailure || failedSceneSetupSignature != null) return;
 
         try {
-            int sceneWidth = Math.max(1, Math.round(mainTarget.width * config.sceneRenderScale()));
-            int sceneHeight = Math.max(1, Math.round(mainTarget.height * config.sceneRenderScale()));
+            int sceneWidth = Math.max(1, Math.round(mainTarget.width * scale));
+            int sceneHeight = Math.max(1, Math.round(mainTarget.height * scale));
             int maxTextureSize = RenderSystem.getDevice().getDeviceInfo().limits().maxTextureSize();
-            MetricsDiagnostics.infoOnce(
+            if (MetricsDiagnostics.enabled()) MetricsDiagnostics.infoOnce(
                     "vulkan.scene-scale.request." + config.mode + "." + mainTarget.width + "x" + mainTarget.height
                             + "." + sceneWidth + "x" + sceneHeight,
                     "vulkan.scene_scale",
                     "target_dimensions_calculated",
                     "mode", config.mode,
-                    "sceneRenderScale", config.sceneRenderScale(),
+                    "sceneRenderScale", scale,
                     "outputWidth", mainTarget.width,
                     "outputHeight", mainTarget.height,
                     "sceneWidth", sceneWidth,
@@ -126,17 +133,11 @@ public final class VulkanSceneScaleController {
                 return;
             }
 
-            String setupSignature = config.mode
-                    + ":" + sceneWidth + "x" + sceneHeight
-                    + ":" + mainTarget.hasDepth();
-            if (setupSignature.equals(failedSceneSetupSignature)) {
-                return;
-            }
-
             lastRejectedSceneSize = null;
             try {
                 ensureSceneTarget(sceneWidth, sceneHeight, mainTarget.hasDepth());
             } catch (RuntimeException exception) {
+                String setupSignature = config.mode + ":" + sceneWidth + "x" + sceneHeight + ":" + mainTarget.hasDepth();
                 rejectSceneSetupUntilConfigurationChanges(setupSignature, sceneWidth, sceneHeight, exception);
                 return;
             }

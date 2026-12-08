@@ -47,14 +47,16 @@ public final class VulkanSceneTemporalController {
     private TextureTarget motionTarget;
     private static final Identifier MOTION_TARGET_ID=Identifier.parse(SaltsAntiAliasing.MOD_ID+":taa_motion");
 
-    private boolean configurationResetPending;
+    private String pendingHistoryResetReason;
     private int lastTextureBias;
     public void configureTuning(RenderTuning tuning) {
         int bias=VulkanTextureDetail.activeQuarterSteps();
         if(this.tuning.entityMotion!=tuning.entityMotion || this.tuning.taaHistoryFilter!=tuning.taaHistoryFilter
                 || this.tuning.debugView!=tuning.debugView || lastTextureBias!=bias
                 || this.tuning.motionVertexBudget!=tuning.motionVertexBudget
-                || this.tuning.dlssParticleAlphaThreshold!=tuning.dlssParticleAlphaThreshold)configurationResetPending=true;
+                || this.tuning.dlssParticleAlphaThreshold!=tuning.dlssParticleAlphaThreshold) {
+            requestHistoryReset("input_tuning_changed");
+        }
         lastTextureBias=bias;
         this.tuning=tuning.copy();
     }
@@ -62,6 +64,7 @@ public final class VulkanSceneTemporalController {
     public RenderTarget motionTarget() { return motionTarget; }
     private boolean historyValid;
     private boolean capturedFrameValid;
+    private boolean projectionPrepared;
     public boolean hasValidFrameMatrices() { return capturedFrameValid; }
     private boolean activeSequence;
     private AntiAliasingMode lastTemporalMode;
@@ -77,6 +80,7 @@ public final class VulkanSceneTemporalController {
     private int jitterWidth;
     private int jitterHeight;
     private int jitterPhaseCount;
+    private final Matrix4f unjitteredProjection = new Matrix4f();
     private final Matrix4f jitteredProjection = new Matrix4f();
     private final TemporalCameraMatrices cameraMatrices = new TemporalCameraMatrices();
     private boolean hasViewProjection;
@@ -119,6 +123,10 @@ public final class VulkanSceneTemporalController {
         return INSTANCE;
     }
 
+    public void requestHistoryReset(String reason) {
+        pendingHistoryResetReason = reason;
+    }
+
     /**
      * Coordinates prepare frame jitter within the anti-aliasing render, configuration, or compatibility flow.
      * @param temporalActive whether a temporal renderer consumes the frame
@@ -134,6 +142,8 @@ public final class VulkanSceneTemporalController {
             int requestedPhaseCount,
             AntiAliasingMode temporalMode
     ) {
+        projectionPrepared = false;
+        capturedFrameValid = false;
         if (!temporalActive) {
             resetForInactiveMode();
             return;
@@ -153,9 +163,7 @@ public final class VulkanSceneTemporalController {
         boolean sequenceChanged = jitterWidth != width
                 || jitterHeight != height
                 || jitterPhaseCount != nextPhaseCount;
-        resetHistoryThisFrame = sequenceChanged || configurationResetPending;
-        if(configurationResetPending)historyResetReason="input_tuning_changed";
-        configurationResetPending=false;
+        resetHistoryThisFrame = sequenceChanged;
         if (sequenceChanged) {
             markHistoryReset("jitter_sequence_changed");
             MetricsDiagnostics.info("temporal", "jitter_sequence_configured", MetricsDiagnostics.fields(
@@ -174,6 +182,11 @@ public final class VulkanSceneTemporalController {
             previousJitterUvY = currentJitterUvY;
         }
 
+        if (pendingHistoryResetReason != null) {
+            markHistoryReset(pendingHistoryResetReason);
+            pendingHistoryResetReason = null;
+        }
+
         currentJitterUvX = halton(jitterFrameIndex + 1, 2) - 0.5f;
         currentJitterUvY = halton(jitterFrameIndex + 1, 3) - 0.5f;
         jitterFrameIndex = (jitterFrameIndex + 1) % jitterPhaseCount;
@@ -182,30 +195,42 @@ public final class VulkanSceneTemporalController {
     }
 
     /**
-     * Captures vanilla's final unjittered world projection and returns a clip-space translated copy
-     * for temporal rendering. The input matrix belongs to Minecraft and is never mutated.
+     * Saves the projection until the world renderer receives its final view transform, and returns
+     * a clip-space translated copy for rendering. The input matrix is never mutated.
      */
     public Matrix4f configureProjection(
             Matrix4f projectionMatrix,
             CameraRenderState cameraRenderState,
             boolean temporalActive
     ) {
+        projectionPrepared = false;
+        capturedFrameValid = false;
         if (!temporalActive || projectionMatrix == null) {
-            capturedFrameValid = false;
             return projectionMatrix;
         }
 
-        capturedFrameValid = cameraRenderState != null
-                && TemporalMatrixValidity.usable(projectionMatrix)
-                && TemporalMatrixValidity.usable(cameraRenderState.viewRotationMatrix);
-        if (!capturedFrameValid) {
+        if (cameraRenderState == null || !TemporalMatrixValidity.usable(projectionMatrix)
+                || !TemporalMatrixValidity.usable(cameraRenderState.viewRotationMatrix)) {
             markHistoryReset("invalid_camera_matrix");
             return projectionMatrix;
         }
 
+        unjitteredProjection.set(projectionMatrix);
         jitteredProjection.translation(currentJitterClipX, currentJitterClipY, 0.0f).mul(projectionMatrix);
-        captureFrameState(projectionMatrix, jitteredProjection, cameraRenderState);
+        projectionPrepared = true;
         return jitteredProjection;
+    }
+
+    /** Iris folds view bobbing and other camera effects into the view immediately before world rendering. */
+    public void captureRenderedView(CameraRenderState cameraRenderState) {
+        if (!projectionPrepared) return;
+        projectionPrepared = false;
+        capturedFrameValid = cameraRenderState != null && TemporalMatrixValidity.usable(cameraRenderState.viewRotationMatrix);
+        if (!capturedFrameValid) {
+            markHistoryReset("invalid_camera_matrix");
+            return;
+        }
+        captureFrameState(unjitteredProjection, jitteredProjection, cameraRenderState);
     }
 
     /**
@@ -225,7 +250,8 @@ public final class VulkanSceneTemporalController {
         }
 
         RenderTarget mainTarget = gameRenderer.mainRenderTarget();
-        if (!mainTarget.hasDepth() || mainTarget.width <= 0 || mainTarget.height <= 0) {
+        if (!capturedFrameValid || !mainTarget.hasDepth() || mainTarget.width <= 0 || mainTarget.height <= 0) {
+            historyValid = false;
             return;
         }
 
@@ -712,6 +738,7 @@ public final class VulkanSceneTemporalController {
     }
 
     private void clearViewProjection() {
+        projectionPrepared = false;
         capturedFrameValid = false;
         hasViewProjection = false;
         markHistoryReset("view_projection_cleared");

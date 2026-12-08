@@ -21,6 +21,8 @@ float FastLanczos(float base)
 }
 
 layout(location = 0) out mediump vec4 Output;
+layout(location = 1) out highp vec4 DisplayColor;
+#include <salts_anti_aliasing:sgsr/output_srgb.glsl>
 layout(location = 0) in highp vec2 texCoord;
 
 uniform mediump sampler2D PrevOutput;
@@ -288,4 +290,5 @@ void main()
     Upsampledcw.xyz = mix(HistoryColor, Upsampledcw.xyz, alpha);
 
     Output = vec4(Upsampledcw.xyz, 1.0);
+    DisplayColor = sgsrSrgbOutput(Output);
 }

@@ -51,7 +51,7 @@ final class VulkanDepthResolver {
         }
     }
 
-    private static int depthResolveMode(VulkanDevice device, MemoryStack stack) {
+    static int depthResolveMode(VulkanDevice device, MemoryStack stack) {
         var physical = device.vkDevice().getPhysicalDevice();
         if (lastPhysicalDevice != physical.address()) {
             var depth = VkPhysicalDeviceDepthStencilResolveProperties.calloc(stack).sType$Default();

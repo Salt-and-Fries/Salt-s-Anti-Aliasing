@@ -10,11 +10,10 @@ import net.minecraft.resources.Identifier;
 import org.betterLostItems.salts_anti_aliasing.SaltsAntiAliasing;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingConfig;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingMode;
+import org.betterLostItems.salts_anti_aliasing.client.config.RenderTuning;
 import org.betterLostItems.salts_anti_aliasing.client.debug.EdgeDebugAnalyzer;
 import org.betterLostItems.salts_anti_aliasing.client.metrics.MetricsDiagnostics;
 import org.betterLostItems.salts_anti_aliasing.client.render.common.ScenePostProcessor;
-
-import java.util.List;
 
 /**
  * Executes Minecraft post chains against the scene after world rendering and before HUD/menu rendering
@@ -29,7 +28,9 @@ public final class VulkanScenePostProcessor implements ScenePostProcessor {
     private final CrossFrameResourcePool temporalResourcePool = new CrossFrameResourcePool(3);
     private final CrossFrameResourcePool finalEffectsResourcePool = new CrossFrameResourcePool(3);
     private final EdgeDebugAnalyzer edgeDebugAnalyzer;
-    private String lastConfiguration;
+    private AntiAliasingMode lastMode;
+    private float lastSharpenStrength;
+    private RenderTuning.SpatialAa lastPreAa;
     @Override public void retry() {
         VulkanHandAaController.instance().retry();
         temporalDisabledAfterFailure=false; finalEffectsDisabledAfterFailure=false;
@@ -37,8 +38,13 @@ public final class VulkanScenePostProcessor implements ScenePostProcessor {
     }
     @Override public void maintain(AntiAliasingConfig config) {
         VulkanHandAaController.instance().maintain(config);
-        String signature=config.mode+":"+config.sharpenStrength+":"+config.tuning.spatialAa;
-        if (!signature.equals(lastConfiguration)) { retry(); lastConfiguration=signature; }
+        if (config.mode != lastMode || Float.compare(config.sharpenStrength, lastSharpenStrength) != 0
+                || config.tuning.spatialAa != lastPreAa) {
+            retry();
+            lastMode = config.mode;
+            lastSharpenStrength = config.sharpenStrength;
+            lastPreAa = config.tuning.spatialAa;
+        }
         if (config.mode != AntiAliasingMode.TAA) temporalResourcePool.clear();
         if (config.mode == AntiAliasingMode.OFF && config.sharpenStrength == 0 && !config.debugViewsEnabled)
             finalEffectsResourcePool.clear();
@@ -114,7 +120,8 @@ public final class VulkanScenePostProcessor implements ScenePostProcessor {
                 VulkanSceneTemporalController.instance().resetForInactiveMode();
             }
 
-            for (Identifier effectId : antiAliasingEffectsFor(config.mode)) {
+            Identifier effectId = antiAliasingEffectFor(config.mode);
+            if (effectId != null) {
                 processEffect(minecraft, gameRenderer.mainRenderTarget(), effectId, config);
             }
             boolean nativeFsrSharpeningSucceeded = VulkanSceneFsrController.instance()
@@ -188,7 +195,7 @@ public final class VulkanScenePostProcessor implements ScenePostProcessor {
             throw new IllegalStateException("Shader unavailable: "+effectId);
         }
 
-        MetricsDiagnostics.infoOnce(
+        if (MetricsDiagnostics.enabled()) MetricsDiagnostics.infoOnce(
                 "post-chain-active-" + effectId,
                 "post_processing",
                 "post_chain_activated",
@@ -210,11 +217,11 @@ public final class VulkanScenePostProcessor implements ScenePostProcessor {
      * @param config configuration object being normalized, copied, or committed
      * @return effect for produced by this helper
      */
-    private static List<Identifier> antiAliasingEffectsFor(AntiAliasingMode mode) {
+    private static Identifier antiAliasingEffectFor(AntiAliasingMode mode) {
         return switch (mode) {
-            case FXAA -> List.of(FXAA_EFFECT);
-            case SMAA, SMAA_NIS_SHARPEN -> List.of(SMAA_EFFECT);
-            default -> List.of();
+            case FXAA -> FXAA_EFFECT;
+            case SMAA, SMAA_NIS_SHARPEN -> SMAA_EFFECT;
+            default -> null;
         };
     }
 

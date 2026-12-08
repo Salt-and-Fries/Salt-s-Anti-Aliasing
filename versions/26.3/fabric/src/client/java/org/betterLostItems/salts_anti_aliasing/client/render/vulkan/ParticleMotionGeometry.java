@@ -23,17 +23,24 @@ public final class ParticleMotionGeometry {
 
     public static void beginExtraction() {
         var runtime = SaltsAntiAliasingClient.runtimeOrNull();
-        boolean next = runtime != null && (runtime.activeMode() == AntiAliasingMode.DLSS_SUPER_RESOLUTION
-                && runtime.dlssRuntimeStatus().ready() || runtime.activeMode().usesXessQualityControl()
-                && org.betterLostItems.salts_anti_aliasing.client.render.vulkan.xess.XessRuntime.instance().isReady() || runtime.activeMode().usesSgsr2QualityControl()) && runtime.canUseAntiAliasing()
-                && runtime.configSnapshot().tuning.entityMotion;
+        AntiAliasingMode mode = runtime == null ? AntiAliasingMode.OFF : runtime.activeMode();
+        boolean supportsParticles = switch (mode) {
+            case DLSS_SUPER_RESOLUTION -> runtime.dlssRuntimeStatus().ready();
+            case XESS_SUPER_RESOLUTION -> org.betterLostItems.salts_anti_aliasing.client.render.vulkan.xess.XessRuntime.instance().isReady();
+            case SGSR2_SUPER_RESOLUTION -> true;
+            default -> false;
+        };
+        var tuning = supportsParticles && runtime.canUseAntiAliasing() ? runtime.configSnapshot().tuning : null;
+        boolean next = tuning != null && tuning.entityMotion;
         Object nextLevel = Minecraft.getInstance().level;
+        var reusable = previous;
         previous = current;
-        current = new IdentityHashMap<>();
+        current = reusable;
+        current.clear();
         if (!enabled || !next || nextLevel != level) previous.clear();
         level = nextLevel;
         enabled = next;
-        maxQuads = next ? runtime.configSnapshot().tuning.motionVertexBudget.vertices() / 6 : 0;
+        maxQuads = next ? tuning.motionVertexBudget.vertices() / 6 : 0;
         count = unmatched = dropped = 0;
     }
 

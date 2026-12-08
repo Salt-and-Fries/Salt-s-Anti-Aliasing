@@ -63,8 +63,10 @@ class SodiumMotionVertexConsumerTest {
         var inner=new SodiumMotionVertexConsumer(delegate,new Captured());
         var outer=new SodiumMotionVertexConsumer(inner,new Captured());
         assertTrue(outer.canUseIntrinsics());
+        assertTrue(outer.sodium$canUseIntrinsics());
         delegate.intrinsics=false;
         assertFalse(outer.canUseIntrinsics());
+        assertFalse(outer.sodium$canUseIntrinsics());
     }
     @Test void captureBudgetDoesNotTruncateTheRenderedBulkDraw() {
         var capture=new Captured() { @Override public int bulkLimit(int requested) { return 1; } };
@@ -79,7 +81,7 @@ class SodiumMotionVertexConsumerTest {
     @Test void emptyPushDoesNotDereferenceNullMemory() {
         var capture=new Captured();var delegate=new BulkDelegate();
         try(var stack=MemoryStack.stackPush()) {
-            new SodiumMotionVertexConsumer(delegate,capture).push(stack,0,0,
+            new SodiumMotionVertexConsumer(delegate,capture).sodium$push(stack,0,0,
                     VertexFormat.builder(0).addAttribute("Position",GpuFormat.RGB32_FLOAT).build());
         }
         assertTrue(capture.values.isEmpty());assertFalse(capture.invalid);assertEquals(1,delegate.pushes);

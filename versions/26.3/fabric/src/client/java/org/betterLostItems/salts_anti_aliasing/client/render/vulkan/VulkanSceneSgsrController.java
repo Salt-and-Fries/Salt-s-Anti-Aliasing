@@ -6,6 +6,7 @@ import com.mojang.blaze3d.resource.CrossFrameResourcePool;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.*;
 import com.mojang.renderpearl.api.textures.*;
 import net.minecraft.client.Minecraft;
@@ -28,7 +29,7 @@ public final class VulkanSceneSgsrController {
     private static final Vector4f ZERO = new Vector4f();
     private final CrossFrameResourcePool preAaPool = new CrossFrameResourcePool(3);
     private final Map<String, RenderPipeline> pipelines = new HashMap<>();
-    private TextureTarget scene, linearInput, spatialOutput, velocity, motionDepth;
+    private TextureTarget scene, linearInput, velocity, motionDepth;
     private final TextureTarget[] history = new TextureTarget[2];
     private RenderTarget main;
     private GpuBuffer spatialConfig, temporalConfig;
@@ -42,7 +43,7 @@ public final class VulkanSceneSgsrController {
     public void retry() { disabled = false; resetPending = true; stillFrames = 0; }
     public int activeJitterPhaseCount() { return active && mode.usesSgsr2QualityControl() ? SgsrTemporalParameters.JITTER_PHASES : 0; }
     public RenderTarget motionTarget() { return motionDepth; }
-    public long allocatedTargetBytes() { return VulkanOwnedTargetMemory.bytes(scene,linearInput,spatialOutput,velocity,motionDepth,history[0],history[1]); }
+    public long allocatedTargetBytes() { return VulkanOwnedTargetMemory.bytes(scene,linearInput,velocity,motionDepth,history[0],history[1]); }
 
     public void beginSceneRendering(GameRenderer renderer, AntiAliasingConfig config) {
         RenderSystem.assertOnRenderThread();
@@ -97,10 +98,9 @@ public final class VulkanSceneSgsrController {
         }
         String shader = config.tuning.sgsr1EdgeDirection ? "sgsr1_edge" : "sgsr1_standard";
         try(var timing=VulkanGpuProfiler.scope("SGSR1.filter")) {
-            draw(shader,spatialOutput,"Sgsr1Config",spatialConfig,Map.of("ps0",linearInput));
+            draw(shader, main, null, "Sgsr1Config", spatialConfig, Map.of("ps0", linearInput));
         }
-        VulkanFsrColorTransferRenderer.instance().encode(spatialOutput,main);
-        MetricsDiagnostics.infoOnce("sgsr1.active."+shader+scene.width+"x"+scene.height,
+        if (MetricsDiagnostics.enabled()) MetricsDiagnostics.infoOnce("sgsr1.active."+shader+scene.width+"x"+scene.height,
                 "sgsr.controller","spatial_filter_succeeded","shader",shader,"width",scene.width,"height",scene.height);
     }
 
@@ -119,17 +119,16 @@ public final class VulkanSceneSgsrController {
         writeTemporalConfig(temporal);
         int writeHistory = readHistory ^ 1;
         try(var timing=VulkanGpuProfiler.scope("SGSR2.convert")) {
-            draw("sgsr2_convert",motionDepth,"Params",temporalConfig,
+            draw("sgsr2_convert", motionDepth, null, "Params", temporalConfig,
                     Map.of("InputDepth",scene,"InputVelocity",velocity));
         }
         try(var timing=VulkanGpuProfiler.scope("SGSR2.upscale")) {
-            draw("sgsr2_upscale",history[writeHistory],"Params",temporalConfig,
+            draw("sgsr2_upscale", history[writeHistory], main, "Params", temporalConfig,
                     Map.of("PrevOutput",history[readHistory],"MotionDepthClipAlphaBuffer",motionDepth,"InputColor",linearInput));
         }
-        VulkanFsrColorTransferRenderer.instance().encode(history[writeHistory],main);
         readHistory = writeHistory;
         resetPending = false;
-        MetricsDiagnostics.infoOnce("sgsr2.active."+scene.width+"x"+scene.height+":"+main.width+"x"+main.height,
+        if (MetricsDiagnostics.enabled()) MetricsDiagnostics.infoOnce("sgsr2.active."+scene.width+"x"+scene.height+":"+main.width+"x"+main.height,
                 "sgsr.controller","temporal_reconstruction_succeeded","width",scene.width,"height",scene.height,
                 "outputWidth",main.width,"outputHeight",main.height,"variant","2-pass-fs");
         return true;
@@ -154,22 +153,28 @@ public final class VulkanSceneSgsrController {
         }
     }
 
-    private void draw(String shader, RenderTarget target, String block, GpuBuffer buffer, Map<String,? extends RenderTarget> inputs) {
+    private void draw(String shader, RenderTarget target, RenderTarget display, String block, GpuBuffer buffer,
+            Map<String, ? extends RenderTarget> inputs) {
         RenderPipeline pipeline = pipelines.get(shader);
         if (pipeline == null) {
             var layout = BindGroupLayout.builder().withUniform(block,UniformType.UNIFORM_BUFFER);
             // Deterministic binding order; sampler declarations are resolved by name by RenderPearl.
             for (String name : new TreeSet<>(inputs.keySet())) layout.withUniform(name,UniformType.COMBINED_IMAGE_SAMPLER);
-            pipeline = RenderPipeline.builder(RenderPipelines.POST_PROCESSING_SNIPPET)
+            var builder = RenderPipeline.builder(RenderPipelines.POST_PROCESSING_SNIPPET)
                     .withLocation(id("pipeline/"+shader)).withVertexShader(Identifier.withDefaultNamespace("core/screenquad"))
                     .withFragmentShader(id("post/"+shader)).withBindGroupLayout(layout.build())
-                    .withColorTargetState(new ColorTargetState(Optional.empty(),GpuFormat.RGBA16_FLOAT,ColorTargetState.WRITE_ALL))
-                    .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
+                    .withColorTargetState(0, new ColorTargetState(Optional.empty(), target.getColorTexture().getFormat(), ColorTargetState.WRITE_ALL))
+                    .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
+            if (display != null) {
+                builder.withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL));
+            }
+            pipeline = builder.build();
             if (RenderSystem.getCompiledPipelineNullable(pipeline) == null) throw new IllegalStateException("Unable to compile "+shader);
             pipelines.put(shader,pipeline);
         }
-        try (var pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
-                () -> "Salt's "+shader,target.getColorTextureView(),Optional.empty())) {
+        var descriptor = RenderPassDescriptor.builder(() -> "Salt's " + shader).withColorAttachment(target.getColorTextureView());
+        if (display != null) descriptor.withColorAttachment(display.getColorTextureView());
+        try (var pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(descriptor.build())) {
             pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline));
             RenderSystem.bindDefaultUniforms(pass);
             pass.setUniform(block,buffer);
@@ -187,7 +192,7 @@ public final class VulkanSceneSgsrController {
         boolean temporal = mode.usesSgsr2QualityControl();
         if (scene != null && (scene.width!=width || scene.height!=height
                 || (history[0]!=null && (history[0].width!=outputWidth || history[0].height!=outputHeight))
-                || (velocity!=null)!=temporal || (spatialOutput!=null && (spatialOutput.width!=outputWidth || spatialOutput.height!=outputHeight))))
+                || (velocity!=null)!=temporal))
             destroyTargets();
         if (scene != null) return;
         scene = new TextureTarget("Salt's SGSR Scene",width,height,GpuFormat.RGBA8_UNORM,GpuFormat.D32_FLOAT);
@@ -199,7 +204,7 @@ public final class VulkanSceneSgsrController {
                 history[i] = new TextureTarget("Salt's SGSR History "+i,outputWidth,outputHeight,GpuFormat.RGBA16_FLOAT,null);
                 RenderSystem.getDevice().createCommandEncoder().clearColorTexture(history[i].getColorTexture(),ZERO);
             }
-        } else spatialOutput = new TextureTarget("Salt's SGSR Spatial Output",outputWidth,outputHeight,GpuFormat.RGBA16_FLOAT,null);
+        }
         resetPending = true; readHistory = stillFrames = 0;
     }
 
@@ -216,13 +221,14 @@ public final class VulkanSceneSgsrController {
     }
     private void destroyTargets() {
         if (velocity!=null) VulkanParticleMotionRenderer.release();
-        for (var target : new RenderTarget[]{scene,linearInput,spatialOutput,velocity,motionDepth,history[0],history[1]})
+        for (var target : new RenderTarget[]{scene,linearInput,velocity,motionDepth,history[0],history[1]})
             if (target!=null) target.destroyBuffers();
-        scene=linearInput=spatialOutput=velocity=motionDepth=history[0]=history[1]=null;
+        scene=linearInput=velocity=motionDepth=history[0]=history[1]=null;
         resetPending=true; readHistory=stillFrames=0;
     }
     private void destroyResources() {
-        destroyTargets(); preAaPool.clear();
+        if (scene != null) destroyTargets();
+        preAaPool.clear();
         if (spatialConfig!=null) spatialConfig.close();
         if (temporalConfig!=null) temporalConfig.close();
         spatialConfig=temporalConfig=null;

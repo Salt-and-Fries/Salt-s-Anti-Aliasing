@@ -26,6 +26,14 @@ final class VulkanDynamicUniforms {
     private static final int WRITABLE_UNIFORM_USAGE = GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST;
 
     private static final Map<GpuBuffer, Integer> LAST_UPLOADED_HASHES = new java.util.WeakHashMap<>();
+    private static final Map<GpuBuffer, StaticUniform> STATIC_UNIFORMS = new java.util.WeakHashMap<>();
+
+    private record StaticUniform(float x, float y, float z, float w) {
+        boolean matches(float x, float y, float z, float w) {
+            return Float.compare(this.x, x) == 0 && Float.compare(this.y, y) == 0
+                    && Float.compare(this.z, z) == 0 && Float.compare(this.w, w) == 0;
+        }
+    }
 
     /**
      * Creates a Vulkan dynamic uniforms instance with the collaborators or initial state supplied
@@ -35,18 +43,38 @@ final class VulkanDynamicUniforms {
     }
 
     static void updateTuning(PostChain chain, AntiAliasingConfig config) {
-        RenderTuning t=config.tuning;
-        for(PostPass pass:((PostChainAccessor)chain).saltsAntiAliasing$passes()){
-            Map<String,GpuBuffer> uniforms=((PostPassAccessor)pass).saltsAntiAliasing$customUniforms();
-            updateUniformBuffer(uniforms,"FxaaConfig",b->{b.putFloat(t.fxaaSubpixel);b.putFloat(t.fxaaEdgeThreshold);b.putFloat(t.fxaaMinContrast);});
-            updateUniformBuffer(uniforms,"SmaaConfig",b->{
-                b.putFloat(t.smaaThreshold);
-                b.putFloat(switch(t.smaaQuality){case LOW->4;case MEDIUM->8;case HIGH->16;case ULTRA->32;});
-                b.putFloat(switch(t.smaaQuality){case LOW,MEDIUM->0;case HIGH->8;case ULTRA->16;});
-                b.putFloat(t.smaaQuality==RenderTuning.SmaaQuality.LOW || t.smaaQuality==RenderTuning.SmaaQuality.MEDIUM?0:25);
-            });
-            updateUniformBuffer(uniforms,"SsaaConfig",b->{b.putFloat(t.ssaaLinearLight?1:0);b.putFloat(t.ssaaFilter.ordinal());});
-            updateUniformBuffer(uniforms,NIS_SHARPEN_UNIFORM,b->{b.putFloat(config.sharpenStrength);b.putFloat(t.sharpener.ordinal());b.putFloat(t.sharpenLimit);});
+        RenderTuning tuning = config.tuning;
+        for (PostPass pass : ((PostChainAccessor) chain).saltsAntiAliasing$passes()) {
+            Map<String, GpuBuffer> uniforms = ((PostPassAccessor) pass).saltsAntiAliasing$customUniforms();
+            updateStaticUniform(uniforms, "FxaaConfig", tuning.fxaaSubpixel, tuning.fxaaEdgeThreshold, tuning.fxaaMinContrast, 0f);
+            if (uniforms.containsKey("SmaaConfig")) {
+                int search = switch (tuning.smaaQuality) { case LOW -> 4; case MEDIUM -> 8; case HIGH -> 16; case ULTRA -> 32; };
+                int diagonal = switch (tuning.smaaQuality) { case LOW, MEDIUM -> 0; case HIGH -> 8; case ULTRA -> 16; };
+                updateStaticUniform(uniforms, "SmaaConfig", tuning.smaaThreshold, search, diagonal, diagonal == 0 ? 0f : 25f);
+            }
+            updateStaticUniform(uniforms, "SsaaConfig", tuning.ssaaLinearLight ? 1f : 0f, tuning.ssaaFilter.ordinal(), 0f, 0f);
+            updateStaticUniform(uniforms, NIS_SHARPEN_UNIFORM, config.sharpenStrength, tuning.sharpener.ordinal(), tuning.sharpenLimit, 0f);
+        }
+    }
+
+    private static void updateStaticUniform(Map<String, GpuBuffer> uniforms, String name, float x, float y, float z, float w) {
+        GpuBuffer previous = uniforms.get(name);
+        if (previous == null) return;
+        StaticUniform uploaded = STATIC_UNIFORMS.get(previous);
+        if (!previous.isClosed() && uploaded != null && uploaded.matches(x, y, z, w)) return;
+
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            ByteBuffer data = stack.calloc((int) previous.size()).order(ByteOrder.nativeOrder());
+            data.putFloat(x);
+            if (data.remaining() >= Float.BYTES) data.putFloat(y);
+            if (data.remaining() >= Float.BYTES) data.putFloat(z);
+            if (data.remaining() >= Float.BYTES) data.putFloat(w);
+            data.rewind();
+            GpuBuffer writable = ensureWritableUniformBuffer(uniforms, name, previous, data);
+            if (writable == previous) {
+                RenderSystem.getDevice().createCommandEncoder().writeToBuffer(writable.slice(), data);
+            }
+            STATIC_UNIFORMS.put(writable, new StaticUniform(x, y, z, w));
         }
     }
 

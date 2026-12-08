@@ -107,8 +107,8 @@ The optional **Cycle AA Mode** key binding is unbound by default so it cannot co
 
 ## Sodium on Fabric 26.3
 
-The Sodium adapter targets **Sodium 0.9.2+mc26.3** and **0.9.3-beta.1+mc26.3** on
-Minecraft's **Vulkan** backend. Sodium's terrain batching, compressed vertices and
+The Sodium adapter supports **Sodium 0.9.2+mc26.3**, **0.9.3-beta.1+mc26.3**, and
+**0.9.3+mc26.3** on Minecraft's **Vulkan** backend. Sodium's terrain batching, compressed vertices and
 chunk workers remain in charge of terrain. The mod applies AA at the shared world
 render boundary, preserves Sodium's classic/OIT pipeline layouts and formats,
 and recognizes Sodium terrain fragment sources when applying optional MIP bias.
@@ -131,9 +131,14 @@ supported RTX GPU and user-supplied runtime, and FSR3 frame generation needs the
 required Vulkan features and separate queues. An unavailable FG capability falls
 back to FSR3 upscaling through the existing mode-capability policy.
 
-OpenGL AA and Iris/shader-pack integration are separate renderer projects and are
-not claimed by this adapter. Other Sodium versions and GPU/driver combinations
-need their own qualification.
+On Minecraft 26.3 Fabric with Iris 1.12.3, an active Salt's AA mode turns off recognized
+shader-pack AA controls and grays them out in Iris. Turning Salt's AA off restores the
+pack's saved settings. The integration recognizes common boolean AA switches, selectors
+with explicit Off values, and the AA controls used by Complementary and MakeUp Ultra Fast.
+Packs with AA built into their shaders need to expose a recognized Off setting for this
+to work. With a supported Iris shader pack, MSAA resolves multisampled world attachments
+before the shader pack composites them. Iris and the GPU determine the highest available
+sample count. Other Sodium versions and GPU/driver combinations need their own qualification.
 
 Qualification on RTX 3060 Ti / NVIDIA 591.86 includes 55 stable-Sodium capture
 groups, 24 beta groups and a nine-case no-Sodium control, with actual generated

@@ -24,8 +24,24 @@ void main() {
     vec2 scale=InSize/OutSize;
     vec2 start=floor(texCoord*OutSize)*scale;
     vec2 end=min(start+scale,InSize);
-    vec2 center=(start+end)*0.5;
     bool tent=FilterType>0.5;
+    if (!tent && all(equal(scale, floor(scale))) && all(equal(end - start, scale))) {
+        ivec2 first = ivec2(start);
+        ivec2 last = ivec2(end);
+        vec4 sum = vec4(0);
+        for (int y = first.y; y < last.y; ++y) {
+            for (int x = first.x; x < last.x; ++x) {
+                vec4 sampleValue = texelFetch(InSampler, ivec2(x, y), 0);
+                if (LinearLight > 0.5) sampleValue.rgb = decodeSrgb(sampleValue.rgb);
+                sum += sampleValue;
+            }
+        }
+        sum /= scale.x * scale.y;
+        if (LinearLight > 0.5) sum.rgb = encodeSrgb(sum.rgb);
+        fragColor = sum;
+        return;
+    }
+    vec2 center=(start+end)*0.5;
     ivec2 first=ivec2(floor(tent?center-scale:start));
     ivec2 last=ivec2(ceil(tent?center+scale:end));
     vec4 sum=vec4(0);float total=0.0;
