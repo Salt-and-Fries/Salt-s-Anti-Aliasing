@@ -25,17 +25,14 @@ public final class VulkanMultisampleTarget implements AutoCloseable {
         if (destination.width != destinationDepth.width || destination.height != destinationDepth.height
                 || destination.samples != 1 || destinationDepth.samples != 1)
             throw new IllegalArgumentException("MSAA requires matching single-sample resolve attachments");
+        int supported;
         try (var stack = MemoryStack.stackPush()) {
             var properties = VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(context.device().getPhysicalDevice(), properties);
-            int supported = properties.limits().framebufferColorSampleCounts()
+            supported = properties.limits().framebufferColorSampleCounts()
                     & properties.limits().framebufferDepthSampleCounts();
             supported &= imageSamples(context, stack, destination);
             supported &= imageSamples(context, stack, destinationDepth);
-            int selected = Integer.highestOneBit(Math.min(64, requestedSamples));
-            while (selected > 1 && (supported & selected) == 0) selected >>= 1;
-            if (selected <= 1) throw new IllegalStateException("No supported multisample color/depth attachment pair");
-            samples = selected;
             var resolve = VkPhysicalDeviceDepthStencilResolveProperties.calloc(stack).sType$Default();
             var properties2 = VkPhysicalDeviceProperties2.calloc(stack).sType$Default().pNext(resolve);
             vkGetPhysicalDeviceProperties2(context.device().getPhysicalDevice(), properties2);
@@ -44,13 +41,40 @@ public final class VulkanMultisampleTarget implements AutoCloseable {
             if ((resolve.supportedDepthResolveModes() & depthResolveMode) == 0)
                 throw new IllegalStateException("Depth resolve is unavailable");
         }
-        color = VulkanImageResource.create(context, destination.width, destination.height, destination.format,
-                VK_IMAGE_ASPECT_COLOR_BIT, samples);
-        try {
-            depth = VulkanImageResource.create(context, destination.width, destination.height, destinationDepth.format,
-                    destinationDepth.aspect, samples);
-        } catch (RuntimeException e) { color.close(); throw e; }
+        var pair = allocateSupported(supported, requestedSamples, count -> {
+            var colorImage = VulkanImageResource.create(context, destination.width, destination.height, destination.format,
+                    VK_IMAGE_ASPECT_COLOR_BIT, count);
+            try {
+                return new Attachments(colorImage, VulkanImageResource.create(context, destination.width, destination.height,
+                        destinationDepth.format, destinationDepth.aspect, count));
+            } catch (RuntimeException e) {
+                colorImage.close();
+                throw e;
+            }
+        });
+        color = pair.color();
+        depth = pair.depth();
+        samples = color.samples;
         destinations(destination, destinationDepth);
+    }
+
+    private record Attachments(VulkanImageResource color, VulkanImageResource depth) {}
+
+    // Format support does not guarantee that the full pair fits in the device's memory budget.
+    static <T> T allocateSupported(int supported, int requested, java.util.function.IntFunction<T> allocate) {
+        VulkanContext.VulkanFailure last = null;
+        for (int count = Integer.highestOneBit(Math.max(1, Math.min(requested, 64))); count >= 2; count >>= 1) {
+            if ((supported & count) == 0) continue;
+            try {
+                return allocate.apply(count);
+            } catch (VulkanContext.VulkanFailure failure) {
+                if (failure.result != VK_ERROR_OUT_OF_DEVICE_MEMORY && failure.result != VK_ERROR_FORMAT_NOT_SUPPORTED)
+                    throw failure;
+                last = failure;
+            }
+        }
+        if (last != null) throw last;
+        throw new IllegalStateException("No supported multisample color/depth attachment pair");
     }
 
     private static int imageSamples(VulkanContext context, MemoryStack stack, VulkanImageResource image) {

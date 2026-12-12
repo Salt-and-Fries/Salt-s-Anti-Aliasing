@@ -5,6 +5,7 @@ import org.lwjgl.util.vma.VmaAllocationCreateInfo;
 import org.lwjgl.vulkan.*;
 
 import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
 
 import static org.lwjgl.util.vma.Vma.*;
 import static org.lwjgl.vulkan.VK10.*;
@@ -17,6 +18,7 @@ public final class VulkanImageResource implements AutoCloseable {
     public final int usage, mipLevels;
     private final long allocation;
     private final IntConsumer layoutChanged;
+    private final IntSupplier ownerLayout;
     private int layout;
     private boolean closed;
     private final long allocatedBytes;
@@ -25,11 +27,12 @@ public final class VulkanImageResource implements AutoCloseable {
 
     private VulkanImageResource(VulkanContext context, long image, long view, long allocation,
                                 int width, int height, int format, int aspect, int samples,
-                                int layout, IntConsumer layoutChanged, int usage, int mipLevels) {
+                                int layout, IntSupplier ownerLayout, IntConsumer layoutChanged, int usage, int mipLevels) {
         this.context = context;
         this.image = image; this.view = view; this.allocation = allocation;
         this.width = width; this.height = height; this.format = format; this.aspect = aspect;
         this.samples = samples; this.layout = layout; this.layoutChanged = layoutChanged;
+        this.ownerLayout = ownerLayout;
         this.usage = usage;
         this.mipLevels = mipLevels;
         if (allocation == 0) allocatedBytes = 0;
@@ -48,7 +51,7 @@ public final class VulkanImageResource implements AutoCloseable {
                                              int samples, int layout, IntConsumer layoutChanged) {
         if (image == 0 || view == 0 || width < 1 || height < 1) throw new IllegalArgumentException("Invalid borrowed image");
         return new VulkanImageResource(context, image, view, 0, width, height, format, aspect,
-                samples, layout, layoutChanged, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                samples, layout, null, layoutChanged, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
                 | VK_IMAGE_USAGE_TRANSFER_DST_BIT | ((aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0
                 ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT), 1);
     }
@@ -59,6 +62,16 @@ public final class VulkanImageResource implements AutoCloseable {
         return borrow(context, image, view, width, height, format, aspect, samples, layout, layoutChanged, usage, 1);
     }
 
+    /** VulkanMod can end its offscreen pass after we borrow the resolve attachment. */
+    public static VulkanImageResource borrow(VulkanContext context, long image, long view,
+                                             int width, int height, int format, int aspect, int samples,
+                                             IntSupplier ownerLayout, IntConsumer layoutChanged, int usage) {
+        if (image == 0 || view == 0 || width < 1 || height < 1 || usage == 0)
+            throw new IllegalArgumentException("Invalid borrowed attachment or unknown usage");
+        return new VulkanImageResource(context, image, view, 0, width, height, format, aspect,
+                samples, ownerLayout.getAsInt(), ownerLayout, layoutChanged, usage, 1);
+    }
+
     /** Atlas views expose all mip levels; their layout transition must cover the same range. */
     public static VulkanImageResource borrow(VulkanContext context, long image, long view,
                                              int width, int height, int format, int aspect, int samples,
@@ -67,7 +80,7 @@ public final class VulkanImageResource implements AutoCloseable {
                 || mipLevels > 32 - Integer.numberOfLeadingZeros(Math.max(width, height)))
             throw new IllegalArgumentException("Invalid borrowed image or unknown usage");
         return new VulkanImageResource(context, image, view, 0, width, height, format, aspect,
-                samples, layout, layoutChanged, usage, mipLevels);
+                samples, layout, null, layoutChanged, usage, mipLevels);
     }
 
     public static VulkanImageResource create(VulkanContext context, int width, int height,
@@ -98,7 +111,7 @@ public final class VulkanImageResource implements AutoCloseable {
                 var view = stack.mallocLong(1);
                 VulkanContext.check(vkCreateImageView(context.device(), viewInfo, null, view), "Create image view");
                 return new VulkanImageResource(context, image.get(0), view.get(0), allocation.get(0),
-                        width, height, format, aspect, samples, VK_IMAGE_LAYOUT_UNDEFINED, null, usage, 1);
+                        width, height, format, aspect, samples, VK_IMAGE_LAYOUT_UNDEFINED, null, null, usage, 1);
             } catch (RuntimeException e) {
                 vmaDestroyImage(context.allocator(), image.get(0), allocation.get(0));
                 throw e;
@@ -106,7 +119,7 @@ public final class VulkanImageResource implements AutoCloseable {
         }
     }
 
-    public int layout() { return layout; }
+    public int layout() { return ownerLayout == null ? layout : ownerLayout.getAsInt(); }
 
     public void transition(VkCommandBuffer commands, int next) {
         barrier(commands, next, false);
@@ -119,6 +132,7 @@ public final class VulkanImageResource implements AutoCloseable {
 
     private void barrier(VkCommandBuffer commands, int next, boolean force) {
         if (closed) throw new IllegalStateException("Image is closed");
+        layout = layout();
         if (layout == next && !force) return;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             var barrier = VkImageMemoryBarrier.calloc(1, stack);

@@ -398,7 +398,7 @@ public final class SaltsVulkanModClient implements ClientModInitializer {
                 "VulkanMod " + (target == scene ? "AA scene" : "main target") + (depth ? " depth" : " color"));
         return VulkanImageResource.borrow(context, image.getId(), image.getImageView(), image.width, image.height,
                 image.format, image.aspect, 1,
-                image.getCurrentLayout(), image::setCurrentLayout, image.usage == 0 ? SwapchainBridge.usage(image.getId()) : image.usage);
+                image::getCurrentLayout, image::setCurrentLayout, image.usage == 0 ? SwapchainBridge.usage(image.getId()) : image.usage);
     }
 
     public static void close() {

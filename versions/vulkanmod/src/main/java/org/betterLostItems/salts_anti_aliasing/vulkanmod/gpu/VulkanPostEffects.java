@@ -29,7 +29,7 @@ public final class VulkanPostEffects implements AutoCloseable {
     private int readSgsrHistory, stillFrames, outputWidth, outputHeight, outputFormat;
     private VendorUpscaler vendor;
     private VulkanImageResource opaque;
-    private boolean masksInitialized;
+    private int fsrHistory = -1;
     private ByteBuffer motionGeometry;
     public record ParticleBatch(VulkanImageResource atlas, ByteBuffer vertices) {}
     private List<ParticleBatch> particles = List.of();
@@ -64,6 +64,7 @@ public final class VulkanPostEffects implements AutoCloseable {
         String next = scene.width + ":" + scene.height + ":" + destination.width + ":" + destination.height
                 + ":" + config.spatialAa() + ":" + config.inputScale();
         if (!next.equals(dimensions)) { releaseTargets(); dimensions = next; }
+        if (!config.mode.usesFsrQualityControl()) fsrHistory = -1;
         this.commands = commands; this.config = config; this.frame = frames[frameIndex]; this.temporal = temporal;
         outputWidth = destination.width; outputHeight = destination.height;
         outputFormat = destination.format;
@@ -154,7 +155,10 @@ public final class VulkanPostEffects implements AutoCloseable {
         overlayMotion(depth, motion, false);
         debugMotion = motion;
         boolean linear = config.mode != AntiAliasingMode.DLSS_SUPER_RESOLUTION || config.tuning.dlssColorInput.linear(false);
-        var input = linear ? draw("fsr_srgb_to_linear", "native_linear_input", color.width, color.height,
+        // Decode into the other pair. The last successful FSR evaluation already has
+        // the two linear images needed by the mask shader, without any frame copies.
+        int write = fsrHistory == 0 ? 1 : 0;
+        var input = linear ? draw("fsr_srgb_to_linear", "native_linear_input_" + write, color.width, color.height,
                 Map.of("InputSampler", sample(color, false))) : color;
         var output = target(linear ? "native_linear_output" : "native_sdr_output", outputWidth, outputHeight,
                 linear ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -174,23 +178,18 @@ public final class VulkanPostEffects implements AutoCloseable {
         VulkanImageResource opaqueInput = input;
         if (config.mode.usesFsrQualityControl()) {
             if (opaque == null) throw new IllegalStateException("FSR opaque scene capture did not run");
-            opaqueInput = linear ? draw("fsr_srgb_to_linear", "native_opaque_linear", color.width, color.height,
-                    Map.of("InputSampler", sample(opaque, false))) : opaque;
-            var previousColor = target("fsr_previous_color", input.width, input.height, input.format, VK_IMAGE_ASPECT_COLOR_BIT);
-            var previousOpaque = target("fsr_previous_opaque", input.width, input.height, input.format, VK_IMAGE_ASPECT_COLOR_BIT);
-            if (!masksInitialized || temporal.resetHistory()) {
-                VulkanImageOps.blit(commands, input, previousColor, false);
-                VulkanImageOps.blit(commands, opaqueInput, previousOpaque, false);
-                masksInitialized = true;
-            }
+            opaqueInput = draw("fsr_srgb_to_linear", "native_opaque_linear_" + write, color.width, color.height,
+                    Map.of("InputSampler", sample(opaque, false)));
+            // A new scene or camera cut uses the current inputs for both sampler pairs.
+            boolean reset = fsrHistory < 0 || temporal.resetHistory();
+            var previousColor = reset ? input : targets.get("native_linear_input_" + fsrHistory);
+            var previousOpaque = reset ? opaqueInput : targets.get("native_opaque_linear_" + fsrHistory);
             pipelines.computeIfAbsent("fsr_temporal_masks", name -> new VulkanGraphicsPass(context, name, VK_FORMAT_R8_UNORM, VK_FORMAT_R8_UNORM))
                     .draw(commands, frame, List.of(reactive, transparency), Map.of(
                             "CurrentColorSampler", sample(input, false), "CurrentOpaqueSampler", sample(opaqueInput, false),
                             "PreviousColorSampler", sample(previousColor, true), "PreviousOpaqueSampler", sample(previousOpaque, true),
                             "MotionVectorSampler", sample(motion, false)),
                             Map.of("FsrTemporalMaskConfig", temporal.maskUniforms(config)));
-            VulkanImageOps.blit(commands, input, previousColor, false);
-            VulkanImageOps.blit(commands, opaqueInput, previousOpaque, false);
             debugReactive = reactive;
         } else {
             reactive.clear(commands, 0, 0, 0, 0); transparency.clear(commands, 0, 0, 0, 0);
@@ -198,6 +197,7 @@ public final class VulkanPostEffects implements AutoCloseable {
         nativeSdkBarrier();
         vendor.evaluate(new VendorUpscaler.Frame(context, commands, config, temporal, input, depth, motion, output,
                 opaqueInput, reactive, transparency, hudless, presentationDepth, presentationMotion));
+        if (config.mode.usesFsrQualityControl()) fsrHistory = write;
         nativeSdkBarrier();
         var display = linear ? draw("fsr_linear_to_srgb", "native_display", outputWidth, outputHeight,
                 Map.of("InputSampler", sample(output, false))) : output;
@@ -420,7 +420,7 @@ public final class VulkanPostEffects implements AutoCloseable {
         targets.clear();
         historyInitialized = false;
         sgsrHistoryInitialized = false; readSgsrHistory = stillFrames = 0;
-        masksInitialized = false;
+        fsrHistory = -1;
     }
 
     @Override public void close() {

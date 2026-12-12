@@ -23,6 +23,89 @@ import static org.lwjgl.vulkan.VK10.*;
 
 @EnabledIfSystemProperty(named = "salts.gpuValidation", matches = "true")
 class VulkanGraphicsPassGpuTest {
+    @Test void multisampleResolveFollowsTheFinalLayoutOfTheOwnersPass() {
+        try (var gpu = new HeadlessVulkan(true);
+             var color = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var depth = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
+             var pixels = new VulkanHostBuffer(gpu.context, 16 * 16 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+             var stack = MemoryStack.stackPush()) {
+            gpu.begin();
+            color.transition(gpu.commands, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            var ownerLayout = new java.util.concurrent.atomic.AtomicInteger(color.layout());
+            try (var resolve = VulkanImageResource.borrow(gpu.context, color.image, color.view,
+                         16, 16, color.format, color.aspect, 1, ownerLayout::get, ownerLayout::set, color.usage);
+                 var target = new VulkanMultisampleTarget(gpu.context, resolve, depth, 4)) {
+                // VulkanMod finishes its GL framebuffer pass while binding the new MSAA framebuffer.
+                color.transition(gpu.commands, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                ownerLayout.set(color.layout());
+                assertEquals(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, resolve.layout());
+                target.newFrame(.25f, .5f, .75f, 1);
+                target.begin(gpu.commands, stack);
+                target.end(gpu.commands);
+                assertEquals(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, ownerLayout.get());
+                copy(gpu, resolve, pixels);
+                gpu.submit();
+                assertEquals(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ownerLayout.get());
+                assertEquals(128, Byte.toUnsignedInt(pixels.read().get(1)), 1);
+            }
+        }
+    }
+
+    @Test void fsrRotatesLinearInputsAndRejectsStaleMaskHistory() {
+        int rgba = VK_FORMAT_R8G8B8A8_UNORM;
+        var config = new AntiAliasingConfig();
+        var camera = new TemporalView();
+        float fov = (float) Math.toRadians(70);
+        var projection = new Matrix4f().setPerspective(fov, 1, .05f, 256, true);
+        try (var gpu = new HeadlessVulkan();
+             var scene = VulkanImageResource.create(gpu.context, 16, 16, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var opaque = VulkanImageResource.create(gpu.context, 16, 16, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var depth = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
+             var output = VulkanImageResource.create(gpu.context, 32, 32, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var mask = new VulkanHostBuffer(gpu.context, 16 * 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+             var effects = new VulkanPostEffects(gpu.context, 1)) {
+            var colors = new java.util.ArrayList<Long>();
+            var opaques = new java.util.ArrayList<Long>();
+            effects.opaque(opaque);
+            effects.vendor(new VendorUpscaler() {
+                @Override public void evaluate(Frame frame) {
+                    colors.add(frame.color().image);
+                    opaques.add(frame.opaque().image);
+                    copy(gpu, frame.reactive(), mask);
+                    frame.output().clear(gpu.commands, 0, 0, 0, 1);
+                }
+                @Override public void retire() {}
+            });
+            for (var mode : List.of(AntiAliasingMode.FSR2_SUPER_RESOLUTION, AntiAliasingMode.FSR3_SUPER_RESOLUTION,
+                    AntiAliasingMode.FSR3_SUPER_RESOLUTION_FRAME_GENERATION)) {
+                config.mode = mode;
+                colors.clear();
+                opaques.clear();
+                for (int i = 0; i < 4; i++) {
+                    // Black, white, white and then a camera cut back to black.
+                    if (i == 3) camera.invalidate();
+                    camera.prepare(this, this, this, config, 16, 16, 32);
+                    camera.capture(projection, new Matrix4f(), 0, 0, 0, 0, 0, fov);
+                    gpu.begin();
+                    float value = i == 1 || i == 2 ? 1 : 0;
+                    scene.clear(gpu.commands, value, value, value, 1);
+                    opaque.clear(gpu.commands, value, value, value, 1);
+                    depth.clearDepth(gpu.commands, 1);
+                    effects.apply(gpu.commands, 0, config, scene, depth, output, camera);
+                    gpu.submit();
+                    int reactive = Byte.toUnsignedInt(mask.read().get(8 * 16 + 8));
+                    if (i == 1) assertTrue(reactive > 180, mode + " lost the previous frame");
+                    else assertEquals(0, reactive, 1, mode + " sampled stale history at frame " + i);
+                }
+                for (var images : List.of(colors, opaques)) {
+                    assertNotEquals(images.get(0), images.get(1), mode + " overwrote the previous linear input");
+                    assertEquals(images.get(0), images.get(2));
+                    assertEquals(images.get(1), images.get(3));
+                }
+            }
+        }
+    }
+
     @Test void accumulatesStationarySkyEdgesButRejectsDisocclusionAndTracksObjectMotion() {
         var config = new AntiAliasingConfig();
         config.mode = AntiAliasingMode.TAA;

@@ -13,8 +13,16 @@ public record VulkanContext(VkDevice device, long allocator) {
         if (device == null || allocator == 0) throw new IllegalArgumentException("Incomplete Vulkan context");
     }
 
+    static final class VulkanFailure extends IllegalStateException {
+        final int result;
+        VulkanFailure(int result, String operation) {
+            super(operation + " failed with VkResult " + result);
+            this.result = result;
+        }
+    }
+
     public static void check(int result, String operation) {
-        if (result != 0) throw new IllegalStateException(operation + " failed with VkResult " + result);
+        if (result != 0) throw new VulkanFailure(result, operation);
     }
     public static int waitIdle(VkDevice device) {
         idleBarrier.run();

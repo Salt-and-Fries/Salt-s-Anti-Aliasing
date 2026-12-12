@@ -409,7 +409,7 @@ public final class SaltsVulkanModClient implements ClientModInitializer {
                 "VulkanMod " + (target == scene ? "AA scene" : "main target") + (depth ? " depth" : " color"));
         return VulkanImageResource.borrow(context, image.getId(), image.getImageView(), image.width, image.height,
                 image.format, LegacyTextures.aspect(image.format), 1,
-                ((VulkanImageAccessor) image).salts$layout(), ((VulkanImageAccessor) image)::salts$layout, ((org.betterLostItems.salts_anti_aliasing.vulkanmod.legacy.LegacyImageUsage) image).salts$usage() == 0 ? SwapchainBridge.usage(image.getId()) : ((org.betterLostItems.salts_anti_aliasing.vulkanmod.legacy.LegacyImageUsage) image).salts$usage());
+                ((VulkanImageAccessor) image)::salts$layout, ((VulkanImageAccessor) image)::salts$layout, ((org.betterLostItems.salts_anti_aliasing.vulkanmod.legacy.LegacyImageUsage) image).salts$usage() == 0 ? SwapchainBridge.usage(image.getId()) : ((org.betterLostItems.salts_anti_aliasing.vulkanmod.legacy.LegacyImageUsage) image).salts$usage());
     }
 
     public static void close() {
