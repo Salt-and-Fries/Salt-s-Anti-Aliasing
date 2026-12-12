@@ -1,7 +1,6 @@
 # Project Structure
 
-`multi-version-test` follows the Prism layout used by the template at
-`C:\Users\texca\IdeaProjects\template`. Minecraft **26.2 Fabric** and **26.3 Fabric**
+The `main` branch uses the Prism project layout. Minecraft **26.2 Fabric** and **26.3 Fabric**
 use Minecraft's built-in Vulkan renderer. Another 23 Fabric targets use pinned
 official VulkanMod releases. Their 15 typed adapter families share a Java 17 GPU
 backend. See [current packaged validation](vulkanmod-port-progress.md) before

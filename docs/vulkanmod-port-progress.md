@@ -1,6 +1,6 @@
 # VulkanMod Fabric port validation
 
-All **23 official VulkanMod Fabric game targets** are implemented across 15 typed native adapter families. Minecraft **26.2 and 26.3** retain the built-in Vulkan backend. The implementation is on `multi-version-test`.
+The `main` branch implements all **23 official VulkanMod Fabric game targets** across 15 typed native adapter families. Minecraft **26.2 and 26.3** retain the built-in Vulkan backend.
 
 The root build produces **25 main jars** in `build/libs/`. It selects the actual `remapJar` output for mapped older releases and `jar` for 26.x, verifies metadata and native bundles, and removes stale collection files. Sources, development and validation jars are excluded. Building uses JDK 25, a 6 GiB Gradle heap and two workers; game runtimes use Java 17, 21 or 25 according to the [installation matrix](fabric-compatibility.md).
 

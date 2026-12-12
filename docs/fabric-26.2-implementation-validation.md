@@ -1,6 +1,6 @@
 # Fabric 26.2 implementation and validation
 
-Minecraft 26.2 now has its own Fabric target alongside 26.3 on `multi-version-test`.
+Minecraft 26.2 has its own Fabric target alongside 26.3 on `main`.
 It uses **Minecraft's built-in Vulkan backend** and does **not** depend on VulkanMod.
 The port starts from the current 26.3 implementation, including XeSS, SGSR, native
 runtime management, hand AA, frame generation, texture-detail controls, metrics,
