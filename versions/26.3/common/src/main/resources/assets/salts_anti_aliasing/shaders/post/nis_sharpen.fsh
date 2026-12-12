@@ -1,12 +1,16 @@
 #version 450
-// Custom edge-adaptive sharpening. This is not NVIDIA NVSharpen or AMD RCAS.
 uniform sampler2D InSampler;
 layout(std140) uniform SamplerInfo { vec2 OutSize; vec2 InSize; };
 layout(std140) uniform NisSharpenConfig { float Sharpness; float Algorithm; float OvershootLimit; };
 layout(location=0) in vec2 texCoord;
 layout(location=0) out vec4 fragColor;
 float luma(vec3 c) { return dot(c,vec3(0.2126,0.7152,0.0722)); }
+#include <salts_anti_aliasing:nis_sharpen.glsl>
 void main() {
+    if (Algorithm == 2.0) {
+        fragColor = NVSharpen(ivec2(texCoord * InSize), Sharpness);
+        return;
+    }
     vec2 d=1.0/max(InSize,vec2(1.0));
     vec4 source=texture(InSampler,texCoord);
     vec3 c=source.rgb;

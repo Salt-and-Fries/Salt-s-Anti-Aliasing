@@ -23,7 +23,7 @@ public final class ParticleMotionGeometry {
 
     public static void beginExtraction() {
         var config = org.betterLostItems.salts_anti_aliasing.vulkanmod.SaltsVulkanModClient.configSnapshot();
-        boolean next = config.mode.usesHistoryBuffers() && config.tuning.entityMotion;
+        boolean next = config.usesHistoryBuffers() && config.tuning.entityMotion;
         Object nextLevel = Minecraft.getInstance().level;
         previous = current;
         current = new IdentityHashMap<>();

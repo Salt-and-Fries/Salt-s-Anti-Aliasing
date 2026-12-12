@@ -16,6 +16,7 @@ final class AntiAliasingConfigTest {
         config.sanitize();
 
         assertEquals(0.0f, config.sharpenStrength);
+        assertEquals(RenderTuning.Sharpener.ADAPTIVE_CONTRAST, config.tuning.sharpener);
         assertEquals(AntiAliasingConfig.CURRENT_CONFIG_VERSION, config.configVersion);
     }
 
@@ -102,7 +103,29 @@ final class AntiAliasingConfigTest {
         config.sanitize();
 
         assertEquals(AntiAliasingMode.SMAA, config.mode);
+        assertEquals(RenderTuning.Sharpener.NIS, config.tuning.sharpener);
         assertEquals(0.6f, config.sharpenStrength, 0.0001f);
+    }
+
+    @Test
+    void migratesStandaloneNisAndKeepsLaterFilterChoices() {
+        var config = GSON.fromJson("""
+                {"mode":"NIS_SHARPEN", "sharpenStrength":0.25, "tuning":null}
+                """, AntiAliasingConfig.class);
+        config.sanitize();
+        assertEquals(AntiAliasingMode.OFF, config.mode);
+        assertEquals(0.25f, config.sharpenStrength);
+        assertEquals(RenderTuning.Sharpener.NIS, config.copy().tuning.sharpener);
+
+        config.mode = AntiAliasingMode.FXAA;
+        for (var filter : RenderTuning.Sharpener.values()) {
+            config.tuning.sharpener = filter;
+            var reloaded = GSON.fromJson(GSON.toJson(config), AntiAliasingConfig.class);
+            reloaded.sanitize();
+            assertEquals(AntiAliasingMode.FXAA, reloaded.mode);
+            assertEquals(filter, reloaded.tuning.sharpener);
+            assertEquals(0.25f, reloaded.sharpenStrength);
+        }
     }
 
     @Test

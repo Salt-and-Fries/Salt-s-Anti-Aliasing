@@ -64,25 +64,22 @@ vec2 reprojectedUv(ivec2 pixel) {
     return clamp(previousPixelCenter / MaskConfig.xy, halfTexel, 1.0 - halfTexel);
 }
 
-float temporalCompositionChange(ivec2 currentPixel, vec2 previousUv) {
-    vec3 currentPre = rgbToYCoCg(currentOpaque(currentPixel));
-    vec3 currentPost = rgbToYCoCg(currentColor(currentPixel));
-    vec3 previousPre = rgbToYCoCg(previousOpaque(previousUv));
-    vec3 previousPost = rgbToYCoCg(previousColor(previousUv));
-    vec3 contributionChange = abs(abs(currentPost - currentPre) - abs(previousPost - previousPre));
+float temporalCompositionChange(vec3 currentContribution, vec3 previousContribution) {
+    vec3 contributionChange = abs(abs(currentContribution) - abs(previousContribution));
     return clamp(dot(contributionChange, vec3(1.0)), 0.0, 1.0);
 }
 
 // AMD's experimental TCR path uses this conservative prefilter before the binary
 // composition-change test. It rejects tiny jitter-only differences that would otherwise
 // invalidate history at every hard water/cloud edge.
-float temporalCompositionGate(ivec2 currentPixel, vec2 previousUv) {
+float temporalCompositionGate(ivec2 currentPixel, vec2 previousUv,
+                              out vec3 currentContribution, out vec3 previousContribution) {
     vec3 currentPre = rgbToYCoCg(currentOpaque(currentPixel));
     vec3 currentPost = rgbToYCoCg(currentColor(currentPixel));
     vec3 previousPre = rgbToYCoCg(previousOpaque(previousUv));
     vec3 previousPost = rgbToYCoCg(previousColor(previousUv));
-    vec3 currentContribution = currentPost - currentPre;
-    vec3 previousContribution = previousPost - previousPre;
+    currentContribution = currentPost - currentPre;
+    previousContribution = previousPost - previousPre;
     bool hasTransparency = any(greaterThan(abs(currentContribution), vec3(AUTOGEN_EPSILON)));
     bool hadTransparency = any(greaterThan(abs(previousContribution), vec3(AUTOGEN_EPSILON)));
     if (!hasTransparency && !hadTransparency) {
@@ -96,41 +93,25 @@ float temporalCompositionGate(ivec2 currentPixel, vec2 previousUv) {
     return clamp(gate * length(currentPost - previousPost), 0.0, 1.0);
 }
 
-// Returns opaque and transparent edge change in x/y. Each neighbor uses its own motion vector so
-// a foreground block does not force its motion onto adjacent water, sky, or clouds.
-vec2 temporalEdgeChanges(ivec2 currentPixel) {
-    float opaqueDifference[9];
-    float transparentDifference[9];
-    int index = 0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            ivec2 samplePixel = currentPixel + ivec2(x, y);
-            vec2 previousSampleUv = reprojectedUv(samplePixel);
-            vec3 currentOpaqueSample = currentOpaque(samplePixel);
-            vec3 previousOpaqueSample = previousOpaque(previousSampleUv);
-            vec3 currentContribution = abs(currentColor(samplePixel) - currentOpaqueSample);
-            vec3 previousContribution = abs(previousColor(previousSampleUv) - previousOpaqueSample);
-            opaqueDifference[index] = length(currentOpaqueSample - previousOpaqueSample);
-            transparentDifference[index] = length(currentContribution - previousContribution);
-            ++index;
-        }
-    }
+// Each neighbor uses its own motion vector, even at a foreground boundary.
+vec2 temporalDifference(ivec2 samplePixel) {
+    vec2 previousSampleUv = reprojectedUv(samplePixel);
+    vec3 currentOpaqueSample = currentOpaque(samplePixel);
+    vec3 previousOpaqueSample = previousOpaque(previousSampleUv);
+    vec3 currentContribution = abs(currentColor(samplePixel) - currentOpaqueSample);
+    vec3 previousContribution = abs(previousColor(previousSampleUv) - previousOpaqueSample);
+    return vec2(length(currentOpaqueSample - previousOpaqueSample),
+                length(currentContribution - previousContribution));
+}
 
-    float opaqueGradientX = abs(opaqueDifference[3] - opaqueDifference[4])
-        * abs(opaqueDifference[5] - opaqueDifference[4]);
-    float opaqueGradientY = abs(opaqueDifference[1] - opaqueDifference[4])
-        * abs(opaqueDifference[7] - opaqueDifference[4]);
-    float transparentGradientX = abs(transparentDifference[3] - transparentDifference[4])
-        * abs(transparentDifference[5] - transparentDifference[4]);
-    float transparentGradientY = abs(transparentDifference[1] - transparentDifference[4])
-        * abs(transparentDifference[7] - transparentDifference[4]);
-    return sqrt(sqrt(max(
-        vec2(0.0),
-        vec2(
-            opaqueGradientX * opaqueGradientY,
-            transparentGradientX * transparentGradientY
-        )
-    )));
+// The two gradients only use the center and its four axial neighbors.
+vec2 temporalEdgeChanges(ivec2 currentPixel) {
+    vec2 center = temporalDifference(currentPixel);
+    vec2 gradientX = abs(temporalDifference(currentPixel + ivec2(-1, 0)) - center)
+                   * abs(temporalDifference(currentPixel + ivec2( 1, 0)) - center);
+    vec2 gradientY = abs(temporalDifference(currentPixel + ivec2(0, -1)) - center)
+                   * abs(temporalDifference(currentPixel + ivec2(0,  1)) - center);
+    return sqrt(sqrt(max(vec2(0.0), gradientX * gradientY)));
 }
 
 void main() {
@@ -138,8 +119,9 @@ void main() {
     vec2 previousUv = reprojectedUv(currentPixel);
 
     float compositionCandidate = 0.0;
-    if (temporalCompositionGate(currentPixel, previousUv) > TC_GATE_THRESHOLD) {
-        float compositionChange = temporalCompositionChange(currentPixel, previousUv);
+    vec3 currentContribution, previousContribution;
+    if (temporalCompositionGate(currentPixel, previousUv, currentContribution, previousContribution) > TC_GATE_THRESHOLD) {
+        float compositionChange = temporalCompositionChange(currentContribution, previousContribution);
         compositionCandidate = compositionChange < TC_THRESHOLD ? 0.0 : 1.0;
     }
     float transparencyAndComposition = compositionCandidate * TC_SCALE;

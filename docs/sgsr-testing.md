@@ -7,7 +7,7 @@ Both modes already render on RTX 3060 Ti. Snapdragon/Adreno driver, performance 
 ## Test sequence
 
 1. Select Vulkan in Video Settings and restart. Select **SGSR 1 Upscale**, Quality, sharpening 0%. Renderer status should report SGSR and an internal resolution, with no fallback message.
-2. Inspect foliage, fences, thin edges, distant terrain, sky and text. Pan slowly, turn quickly, and try Native/Balanced/Performance. Compare pre-AA Off/FXAA/SMAA. Try advanced directional edges, initially leaving threshold/detail at defaults.
+2. Inspect foliage, fences, thin edges, distant terrain, sky and text. Pan slowly, turn quickly, and try Native/Balanced/Performance. Compare Off, FXAA, SMAA, TAA, MSAA and SSAA before SGSR 1. Check TAA after a camera cut, switch between MSAA sample counts and vary the SSAA scale. Confirm that the selected upscaler input size stays constant and hand AA still works. Try advanced directional edges, initially leaving threshold/detail at defaults.
 3. Select **SGSR 2 Super Resolution** and repeat all qualities. Hold the camera still for convergence, walk sideways, expose hidden surfaces, and watch moving mobs, particles, water, glass and animated textures. Try improved transparency on/off.
 4. Show the HUD and hold an item. Check sharp text and hand without trails or duplicated edges; compare hand AA Off and 4× MSAA.
 5. Resize/fullscreen, reload resources, teleport, switch Off/back, leave/re-enter the world, and exit normally. Inspect transition frames for flashes, stretched output or stale history. If fallback occurs, record its message and try **Retry rendering** once.

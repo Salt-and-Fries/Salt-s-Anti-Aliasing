@@ -38,4 +38,11 @@ Fabric API is constrained to 0.76.x for 1.18.2 and 0.75.x for 1.19.3 because lat
 
 All rendering methods and controls are available through **Options → Video Settings → Anti Aliasing Settings**, the native VulkanMod settings entry, or Mod Menu. DLSS uses a supported GPU and user-supplied NVIDIA runtime. FSR and XeSS retain the same native feature requirements and capability fallbacks as the existing 26.3 implementation.
 
+### Visual Effects+ on Minecraft 1.21.11
+
+If the world turns black with Visual Effects+ 1.2.0, Polytone 5.9.4 and VulkanMod 0.6.8,
+set the pack's **Glare shaders** option to **Off**. This disables the bloom around the
+sun and moon. The black world also occurred with Salt's removed. With glare disabled,
+the sky rendered at noon, night and midnight with AA Off and at 125% and 200% SSAA.
+
 Build all targets with `.\gradlew.bat build`. Per-target jars are under `versions/<minecraft>/fabric/build/libs/`; the root collection contains the 25 verified main jars in `build/libs/`. Validation mods, development jars, sources jars, and NVIDIA runtime DLLs are excluded from that release set.

@@ -77,6 +77,10 @@ final class VulkanMotionVectorRenderer {
     private RenderPipeline pipeline;
     private GpuBuffer samplerInfoBuffer;
     private GpuBuffer motionConfigBuffer;
+    private int samplerInputWidth;
+    private int samplerInputHeight;
+    private int samplerOutputWidth;
+    private int samplerOutputHeight;
 
     private VulkanMotionVectorRenderer(
             String label,
@@ -105,7 +109,7 @@ final class VulkanMotionVectorRenderer {
         return FSR;
     }
 
-    void render(
+    boolean render(
             RenderTarget sceneTarget,
             TextureTarget motionVectorTarget,
             VulkanSceneTemporalController temporalController
@@ -125,7 +129,7 @@ final class VulkanMotionVectorRenderer {
                     "motionVectorColorViewAvailable", motionVectorTarget != null
                             && motionVectorTarget.getColorTextureView() != null
             );
-            return;
+            return false;
         }
 
         ensurePipeline();
@@ -150,6 +154,7 @@ final class VulkanMotionVectorRenderer {
             renderPass.draw(3, 1, 0, 0);
         }
         VulkanEntityMotionRenderer.render(sceneTarget,motionVectorTarget,temporalController);
+        return true;
     }
 
     private void ensurePipeline() {
@@ -185,6 +190,11 @@ final class VulkanMotionVectorRenderer {
     }
 
     private void writeSamplerInfo(RenderTarget sceneTarget, TextureTarget motionVectorTarget) {
+        if (samplerInfoBuffer != null && !samplerInfoBuffer.isClosed()
+                && samplerInputWidth == sceneTarget.width && samplerInputHeight == sceneTarget.height
+                && samplerOutputWidth == motionVectorTarget.width && samplerOutputHeight == motionVectorTarget.height) {
+            return;
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer data = stack.malloc(SAMPLER_INFO_SIZE);
             Std140Builder.intoBuffer(data)
@@ -192,6 +202,10 @@ final class VulkanMotionVectorRenderer {
                     .putVec2(sceneTarget.width, sceneTarget.height);
             data.flip();
             samplerInfoBuffer = writeUniformBuffer(samplerInfoBuffer, data, "SamplerInfo");
+            samplerInputWidth = sceneTarget.width;
+            samplerInputHeight = sceneTarget.height;
+            samplerOutputWidth = motionVectorTarget.width;
+            samplerOutputHeight = motionVectorTarget.height;
         }
     }
 

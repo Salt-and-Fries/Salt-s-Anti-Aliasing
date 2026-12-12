@@ -195,17 +195,29 @@ all restores the mod's controls without erasing explicit native-runtime paths.
 | MSAA | Sample count and optional cutout alpha-to-coverage |
 | SSAA | Per-axis resolution scale, area/tent resolve, linear-light/encoded averaging |
 | SMAA | Low/Medium/High/Ultra search quality and edge threshold |
-| FSR1 / NIS | Input-resolution preset, SMAA/FXAA/Off pre-AA and its controls, optional terrain MIP bias |
+| FSR1 / NIS / SGSR 1 | Input resolution, anti-aliasing before upscaling, optional terrain MIP bias |
 | TAA | History contribution, luminance/depth rejection, variance clipping, jitter length, history filter, geometry motion and confidence views |
 | DLSS | SDK quality preset, geometry motion, color-rejection controls, terrain MIP bias and buffer diagnostics |
 | FSR2 / FSR3 | SDK quality preset, geometry motion, reactive/composition-mask controls, terrain MIP bias and buffer diagnostics |
 | FSR3 + FG | FSR3 controls, frame-generation toggle and rendered/display-present counters |
 
-Every method also has independent sharpening. The generic filter is explicitly named as a custom
-edge-adaptive filter, with optional mild unsharp filtering and a bounded overshoot control. FSR2/3
-use native sharpening when their evaluation succeeds. Sharpening defaults to zero; terrain MIP
-bias defaults to Off because aggressive detail sampling can increase shimmer. Configuration v3
-migrates older settings and preserves explicit v2 sharpening values.
+With FSR1, NIS or SGSR 1, **Anti aliasing before upscale** offers Off, FXAA, SMAA
+(default), TAA, MSAA and SSAA. TAA accumulates frames at the input resolution.
+World MSAA requests 2×, 4× or 8×, depending on GPU support. World SSAA renders at
+125–200% of the input size on each axis, then reduces it to the selected input size.
+At 200% this costs four times as many scene pixels and can exceed native resolution.
+Hand AA has its own setting. The HUD stays at native resolution.
+
+To sharpen after SMAA or FXAA, open **Advanced controls**, set **Sharpening filter** to
+**NVIDIA NIS** and raise **Sharpness** above 0%. The bundled NVSharpen shader, adapted from
+NVIDIA Image Scaling SDK 1.0.3, works at the output resolution, including with AA set to Off.
+It sets its own limits based on brightness and contrast. The overshoot slider applies to
+**Edge-adaptive (custom)**, the default filter, and **Custom Unsharp**.
+FSR2 and FSR3 use native sharpening when their evaluation succeeds.
+
+Sharpness defaults to 0%, which skips the sharpening pass. Terrain MIP bias defaults to Off
+because aggressive detail sampling can increase shimmer. Configuration v3 preserves explicit
+v2 sharpening amounts and maps legacy NIS Sharpen modes to the independent NVIDIA NIS filter.
 
 Diagnostics show the effective renderer, internal resolution, fallback reason and estimated payload
 of directly owned scene targets. The estimate excludes SDK allocations, temporary post-chain targets

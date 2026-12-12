@@ -61,7 +61,8 @@ public final class VulkanPostEffects implements AutoCloseable {
     public void apply(VkCommandBuffer commands, int frameIndex, AntiAliasingConfig config,
                       VulkanImageResource scene, VulkanImageResource sceneDepth, VulkanImageResource destination,
                       TemporalView temporal) {
-        String next = scene.width + ":" + scene.height + ":" + destination.width + ":" + destination.height;
+        String next = scene.width + ":" + scene.height + ":" + destination.width + ":" + destination.height
+                + ":" + config.spatialAa() + ":" + config.inputScale();
         if (!next.equals(dimensions)) { releaseTargets(); dimensions = next; }
         this.commands = commands; this.config = config; this.frame = frames[frameIndex]; this.temporal = temporal;
         outputWidth = destination.width; outputHeight = destination.height;
@@ -81,12 +82,12 @@ public final class VulkanPostEffects implements AutoCloseable {
             case SSAA -> color = draw("ssaa_resolve", "ssaa", destination.width, destination.height,
                     Map.of("InSampler", sample(color, true)));
             case NIS_UPSCALE, FSR1_UPSCALE -> {
-                color = preAa(color);
+                color = preAa(color, sceneDepth);
                 color = draw(config.mode == AntiAliasingMode.NIS_UPSCALE ? "nis_upscale" : "fsr1_upscale",
                         "spatial", destination.width, destination.height, Map.of("InSampler", sample(color, true)));
             }
             case SGSR1_UPSCALE -> {
-                color = preAa(color);
+                color = preAa(color, sceneDepth);
                 color = draw("fsr_srgb_to_linear", "sgsr1_linear", color.width, color.height,
                         Map.of("InputSampler", sample(color, false)));
                 color = draw(config.tuning.sgsr1EdgeDirection ? "sgsr1_edge" : "sgsr1_standard",
@@ -112,7 +113,7 @@ public final class VulkanPostEffects implements AutoCloseable {
                     Map.of("InSampler", sample(color, true), "DepthSampler", sample(sceneDepth, false)));
         }
         if (color.image != destination.image) VulkanImageOps.blit(commands, color, destination, false);
-        if (config.mode.usesHistoryBuffers()) temporal.resolved();
+        if (config.usesHistoryBuffers()) temporal.resolved();
     }
 
     private VulkanImageResource taa(VulkanImageResource color, VulkanImageResource sourceDepth) {
@@ -250,11 +251,17 @@ public final class VulkanPostEffects implements AutoCloseable {
         return draw("fsr_linear_to_srgb", "sgsr2_display", outputWidth, outputHeight, Map.of("InputSampler", sample(write, false)));
     }
 
-    private VulkanImageResource preAa(VulkanImageResource source) {
-        return switch (config.tuning.spatialAa) {
-            case OFF -> source;
+    private VulkanImageResource preAa(VulkanImageResource source, VulkanImageResource depth) {
+        if (source.width != config.sceneDimension(outputWidth) || source.height != config.sceneDimension(outputHeight))
+            throw new IllegalStateException("Spatial scene dimensions do not match the selected quality and pre-AA");
+        return switch (config.spatialAa()) {
+            // MultisampleWorld resolves color and depth into the scene at each pass boundary.
+            case OFF, MSAA -> source;
             case FXAA -> fxaa(source, "pre_fxaa");
             case SMAA -> smaa(source, "pre_smaa");
+            case TAA -> taa(source, depth);
+            case SSAA -> draw("ssaa_resolve", "pre_ssaa", config.inputDimension(outputWidth),
+                    config.inputDimension(outputHeight), Map.of("InSampler", sample(source, false)));
         };
     }
 
@@ -349,7 +356,7 @@ public final class VulkanPostEffects implements AutoCloseable {
                 "SmaaConfig", floats(tuning.smaaThreshold, switch (smaa) {case LOW -> 4; case MEDIUM -> 8; case HIGH -> 16; case ULTRA -> 32;},
                         switch (smaa) {case LOW, MEDIUM -> 0; case HIGH -> 8; case ULTRA -> 16;}, smaa == RenderTuning.SmaaQuality.LOW || smaa == RenderTuning.SmaaQuality.MEDIUM ? 0 : 25),
                 "SsaaConfig", floats(tuning.ssaaLinearLight ? 1 : 0, tuning.ssaaFilter.ordinal(), 0, 0),
-                "NisSharpenConfig", floats(config.sharpenStrength, tuning.sharpener.ordinal(), tuning.sharpenLimit, 0),
+                "NisSharpenConfig", floats(config.sharpenStrength, tuning.sharpener.shaderId(), tuning.sharpenLimit, 0),
                 "Sgsr1Config", floats(1f / input.width, 1f / input.height, input.width, input.height,
                         tuning.sgsr1EdgeThreshold, tuning.sgsr1EdgeSharpness, 0, 0)));
         if (temporal != null && temporal.captured()) {

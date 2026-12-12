@@ -1,5 +1,12 @@
 package org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu;
 
+import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingConfig;
+import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingMode;
+import org.betterLostItems.salts_anti_aliasing.client.config.NisUpscaleQualityPreset;
+import org.betterLostItems.salts_anti_aliasing.client.config.SgsrQualityPreset;
+import org.betterLostItems.salts_anti_aliasing.client.config.SsaaScaleLevel;
+import org.betterLostItems.salts_anti_aliasing.client.config.RenderTuning;
+import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.lwjgl.system.MemoryStack;
@@ -16,6 +23,177 @@ import static org.lwjgl.vulkan.VK10.*;
 
 @EnabledIfSystemProperty(named = "salts.gpuValidation", matches = "true")
 class VulkanGraphicsPassGpuTest {
+    @Test void accumulatesStationarySkyEdgesButRejectsDisocclusionAndTracksObjectMotion() {
+        var config = new AntiAliasingConfig();
+        config.mode = AntiAliasingMode.TAA;
+        config.tuning.taaJitterPhases = 16;
+        var camera = new TemporalView();
+        float fov = (float) Math.toRadians(70);
+        var projection = new Matrix4f().setPerspective(fov, 1, .05f, 256, true);
+        int rgba = VK_FORMAT_R8G8B8A8_UNORM;
+        try (var gpu = new HeadlessVulkan();
+             var current = VulkanImageResource.create(gpu.context, 8, 8, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var motion = VulkanImageResource.create(gpu.context, 8, 8, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var history = VulkanImageResource.create(gpu.context, 8, 8, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var depth = VulkanImageResource.create(gpu.context, 8, 8, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
+             var previousDepth = VulkanImageResource.create(gpu.context, 8, 8, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
+             var output = VulkanImageResource.create(gpu.context, 8, 8, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var pass = new VulkanGraphicsPass(gpu.context, "taa_resolve", rgba);
+             var frame = new VulkanFrameResources();
+             var readback = new VulkanHostBuffer(gpu.context, 8 * 8 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+            var inputs = Map.of("CurrentSampler", new VulkanGraphicsPass.Sample(current, true),
+                    "CurrentDepthSampler", new VulkanGraphicsPass.Sample(depth, false),
+                    "HistorySampler", new VulkanGraphicsPass.Sample(history, true),
+                    "HistoryDepthSampler", new VulkanGraphicsPass.Sample(previousDepth, false),
+                    "MotionSampler", new VulkanGraphicsPass.Sample(motion, false));
+            int min = 255, max = 0, sum = 0;
+            int phases = config.tuning.taaJitterPhases;
+            int change = 9 * phases;
+            for (int i = 0; i <= change + 2; ++i) {
+                camera.prepare(this, this, this, config, 8, 8, 8);
+                camera.capture(projection, new Matrix4f(), 0, 0, 0, 0, 0, fov);
+                if (i > change) config.tuning.taaHistoryWeight = 0;
+                // A vertical silhouette crosses the center of column four. A jitter
+                // phase sees either white sky or a black foreground there.
+                var colors = ByteBuffer.allocate(8 * 8 * 4);
+                var depths = ByteBuffer.allocate(8 * 8 * 4).order(ByteOrder.nativeOrder());
+                var velocities = ByteBuffer.allocate(8 * 8 * 4);
+                for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
+                    boolean sky = x - 4 >= camera.jitterX();
+                    colors.putInt(sky ? 0xffffffff : 0x000000ff);
+                    depths.putFloat(i == change && y < 4 ? .25f : sky ? 0 : .5f);
+                    velocities.putInt(i == change && y >= 4 ? 0xff000000 : 0);
+                }
+                gpu.begin();
+                frame.beginAfterFence();
+                if (i == 0) {
+                    history.clear(gpu.commands, 0, 0, 0, 0);
+                    previousDepth.clearDepth(gpu.commands, 0);
+                }
+                VulkanImageOps.upload(gpu.context, gpu.commands, frame, current, colors.flip());
+                VulkanImageOps.upload(gpu.context, gpu.commands, frame, depth, depths.flip());
+                VulkanImageOps.upload(gpu.context, gpu.commands, frame, motion, velocities.flip());
+                pass.draw(gpu.commands, frame, List.of(output), inputs, Map.of(
+                        "SamplerInfo", floats(8, 8, 8, 8), "TaaConfig", camera.taaUniforms(config)));
+                VulkanImageOps.blit(gpu.commands, output, history, false);
+                VulkanImageOps.blit(gpu.commands, depth, previousDepth, false);
+                copy(gpu, output, readback);
+                gpu.submit();
+                camera.resolved();
+                var pixels = readback.read();
+                int edge = Byte.toUnsignedInt(pixels.get((2 * 8 + 4) * 4));
+                if (i >= change - phases && i < change) {
+                    min = Math.min(min, edge);
+                    max = Math.max(max, edge);
+                    sum += edge;
+                } else if (i == change) {
+                    // This phase has zero horizontal offset and samples white sky.
+                    assertEquals(255, edge, 1, "No prior surface remains in the depth footprint");
+                    assertTrue(Byte.toUnsignedInt(pixels.get((6 * 8 + 4) * 4)) > 230,
+                            "One-pixel object motion must sample the adjacent white history");
+                } else if (i == change + 2) {
+                    assertEquals(64, edge, 1, "With history off, the +0.25 phase contributes directly");
+                }
+            }
+            assertEquals(136, (double) sum / phases, 10, "Expected the mean coverage of the 16 filtered samples");
+            assertTrue(max - min <= 16, "Stable edge varied by " + (max - min) + "/255");
+            assertTrue(max > min, "New subpixel samples must continue contributing");
+        }
+    }
+
+    @Test void spatialFiltersConsumeTheHardwareResolveOfAlternatingSamples() {
+        var config = new AntiAliasingConfig();
+        config.nisUpscaleQualityPreset = NisUpscaleQualityPreset.ULTRA_PERFORMANCE;
+        config.sgsr1QualityPreset = SgsrQualityPreset.PERFORMANCE;
+        config.tuning.spatialAa = RenderTuning.SpatialAa.MSAA;
+        int rgba = VK_FORMAT_R8G8B8A8_UNORM;
+        try (var gpu = new HeadlessVulkan(true);
+             var scene = VulkanImageResource.create(gpu.context, 16, 16, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var depth = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
+             var output = VulkanImageResource.create(gpu.context, 32, 32, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var world = new VulkanMultisampleTarget(gpu.context, scene, depth, config.sceneSamples().samples());
+             var pattern = VulkanGraphicsPass.multisample(gpu.context, "sample_pattern", rgba, world.samples);
+             var effects = new VulkanPostEffects(gpu.context, 1);
+             var frame = new VulkanFrameResources();
+             var readback = new VulkanHostBuffer(gpu.context, 32 * 32 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+            assertTrue(world.samples > 1);
+            for (var mode : List.of(AntiAliasingMode.FSR1_UPSCALE, AntiAliasingMode.NIS_UPSCALE, AntiAliasingMode.SGSR1_UPSCALE)) {
+                config.mode = mode;
+                gpu.begin();
+                frame.beginAfterFence();
+                world.newFrame(0, 0, 0, 0);
+                try (var stack = MemoryStack.stackPush()) {
+                    world.begin(gpu.commands, stack);
+                    world.end(gpu.commands);
+                    pattern.draw(gpu.commands, frame, List.of(world.color), Map.of(), Map.of());
+                    // The next world pass loads those samples and resolves them into the preset-sized image.
+                    world.begin(gpu.commands, stack);
+                    world.end(gpu.commands);
+                }
+                effects.apply(gpu.commands, 0, config, scene, depth, output, null);
+                copy(gpu, output, readback);
+                gpu.submit();
+                assertEquals(128, Byte.toUnsignedInt(readback.read().get((16 * 32 + 16) * 4)), 2, mode + " MSAA input");
+            }
+        }
+    }
+
+    @Test void spatialFiltersConsumeRealHistoryAndLinearLightSupersamplesAtThePresetSize() {
+        var config = new AntiAliasingConfig();
+        config.nisUpscaleQualityPreset = NisUpscaleQualityPreset.ULTRA_PERFORMANCE;
+        config.sgsr1QualityPreset = SgsrQualityPreset.PERFORMANCE;
+        config.tuning.spatialSsaaScale = SsaaScaleLevel.X200;
+        var camera = new TemporalView();
+        float fov = (float) Math.toRadians(70);
+        var projection = new Matrix4f().setPerspective(fov, 1, .05f, 256, true);
+        var stripes = ByteBuffer.allocate(32 * 32 * 4);
+        for (int i = 0; i < 32 * 32; ++i) stripes.putInt((i & 1) == 0 ? 0xffffffff : 0x000000ff);
+        stripes.flip();
+        int rgba = VK_FORMAT_R8G8B8A8_UNORM;
+        try (var gpu = new HeadlessVulkan();
+             var scene = VulkanImageResource.create(gpu.context, 16, 16, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var depth = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
+             var large = VulkanImageResource.create(gpu.context, 32, 32, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var largeDepth = VulkanImageResource.create(gpu.context, 32, 32, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
+             var output = VulkanImageResource.create(gpu.context, 32, 32, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var effects = new VulkanPostEffects(gpu.context, 1);
+             var frame = new VulkanFrameResources();
+             var readback = new VulkanHostBuffer(gpu.context, 32 * 32 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+            for (var mode : List.of(AntiAliasingMode.FSR1_UPSCALE, AntiAliasingMode.NIS_UPSCALE, AntiAliasingMode.SGSR1_UPSCALE)) {
+                config.mode = mode;
+                config.tuning.spatialAa = RenderTuning.SpatialAa.TAA;
+                config.tuning.debugView = RenderTuning.DebugView.HISTORY_WEIGHT;
+                for (int i = 0; i < 3; ++i) {
+                    camera.prepare(this, this, this, config, 16, 16, 32);
+                    camera.capture(projection, new Matrix4f(), i == 2 ? 20 : 0, 0, 0, 0, 0, fov);
+                    gpu.begin();
+                    scene.clear(gpu.commands, .25f, .5f, .75f, 1);
+                    depth.clearDepth(gpu.commands, 1);
+                    effects.apply(gpu.commands, 0, config, scene, depth, output, camera);
+                    copy(gpu, output, readback);
+                    gpu.submit();
+                    int weight = Byte.toUnsignedInt(readback.read().get((16 * 32 + 16) * 4));
+                    if (i == 1) assertTrue(weight > 180, mode + " lost TAA history");
+                    else assertEquals(0, weight, 2, mode + " reused history on a reset");
+                }
+                config.tuning.spatialAa = RenderTuning.SpatialAa.SSAA;
+                config.tuning.debugView = RenderTuning.DebugView.NONE;
+                camera.invalidate();
+                gpu.begin();
+                frame.beginAfterFence();
+                VulkanImageOps.upload(gpu.context, gpu.commands, frame, large, stripes.duplicate());
+                largeDepth.clearDepth(gpu.commands, 1);
+                effects.apply(gpu.commands, 0, config, large, largeDepth, output, camera);
+                copy(gpu, output, readback);
+                gpu.submit();
+                var pixels = readback.read();
+                // Every 2x2 footprint is half white and half black, or 188 in sRGB.
+                for (int x = 8; x < 24; ++x)
+                    assertEquals(188, Byte.toUnsignedInt(pixels.get((16 * 32 + x) * 4)), 3, mode + " SSAA input");
+            }
+        }
+    }
+
     @Test void drawsProductionFxaaAndReusesFrameResourcesWithoutReadWriteAliasing() {
         try (var gpu = new HeadlessVulkan();
              var source = VulkanImageResource.create(gpu.context, 32, 24, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
@@ -43,6 +221,58 @@ class VulkanGraphicsPassGpuTest {
             assertThrows(IllegalArgumentException.class, () -> pass.draw(gpu.commands, frame, List.of(source),
                     Map.of("InSampler", new VulkanGraphicsPass.Sample(source, false)), uniforms));
             gpu.submit();
+        }
+    }
+
+    @Test void nvSharpenMatchesNvidiaSdrReferenceAndPreservesAlpha() {
+        // Green channel at 50% from SDK 1.0.3 NVSharpenUpdateConfig, GetDirUSM
+        // and GetEdgeMap on the clamped 5x5 neighborhood of each pixel below.
+        int[] expected = {
+                 33,  70, 100, 144, 230,  25,  57, 104,
+                 32,  92, 138, 236,  31, 106, 152, 246,
+                 44, 114, 218,  28, 109, 221,  25,  95,
+                 57, 136, 247,  94, 158,  27, 116, 233,
+                 78, 216,  31, 134,  19, 110, 183,  44,
+                 98, 180,  48, 229,  73, 224,  41, 162,
+                111, 202, 123,  44, 172,  29, 206,  68,
+                135,  28, 154,  45, 236, 114,  23, 144
+        };
+        var colors = ByteBuffer.allocate(8 * 8 * 4);
+        for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
+            int v = (37 * x + 13 * y + 9 * x * y) % 170 + 32;
+            colors.put((byte) (v - 7)).put((byte) (v + 1)).put((byte) (v + 10)).put((byte) (11 * x + 17 * y));
+        }
+        int rgba = VK_FORMAT_R8G8B8A8_UNORM;
+        try (var gpu = new HeadlessVulkan();
+             var source = VulkanImageResource.create(gpu.context, 8, 8, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var output = VulkanImageResource.create(gpu.context, 8, 8, rgba, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var pass = new VulkanGraphicsPass(gpu.context, "nis_sharpen", rgba);
+             var frame = new VulkanFrameResources();
+             var readback = new VulkanHostBuffer(gpu.context, 8 * 8 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+            for (float strength : new float[]{0f, .25f, .5f, 1f}) {
+                gpu.begin();
+                frame.beginAfterFence();
+                if (strength == 0) VulkanImageOps.upload(gpu.context, gpu.commands, frame, source, colors.flip());
+                pass.draw(gpu.commands, frame, List.of(output),
+                        Map.of("InSampler", new VulkanGraphicsPass.Sample(source, true)),
+                        Map.of("SamplerInfo", floats(8, 8, 8, 8),
+                                "NisSharpenConfig", floats(strength, RenderTuning.Sharpener.NIS.shaderId(), 0, 0)));
+                copy(gpu, output, readback);
+                gpu.submit();
+                var pixels = readback.read();
+                if (strength == 0) assertEquals(colors.rewind(), pixels);
+                for (int i = 0; i < expected.length; ++i) {
+                    assertEquals(colors.get(4 * i + 3), pixels.get(4 * i + 3));
+                    if (strength == .5f) {
+                        assertEquals(expected[i] - 8, Byte.toUnsignedInt(pixels.get(4 * i)), 1);
+                        assertEquals(expected[i], Byte.toUnsignedInt(pixels.get(4 * i + 1)), 1);
+                        assertEquals(Math.min(255, expected[i] + 9), Byte.toUnsignedInt(pixels.get(4 * i + 2)), 1);
+                    }
+                }
+                int green = Byte.toUnsignedInt(pixels.get(4 * (6 * 8 + 6) + 1));
+                if (strength == .25f) assertEquals(188, green, 1);
+                if (strength == 1f) assertEquals(253, green, 1);
+            }
         }
     }
 

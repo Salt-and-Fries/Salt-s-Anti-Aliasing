@@ -53,7 +53,7 @@ final class VulkanDynamicUniforms {
                 updateStaticUniform(uniforms, "SmaaConfig", tuning.smaaThreshold, search, diagonal, diagonal == 0 ? 0f : 25f);
             }
             updateStaticUniform(uniforms, "SsaaConfig", tuning.ssaaLinearLight ? 1f : 0f, tuning.ssaaFilter.ordinal(), 0f, 0f);
-            updateStaticUniform(uniforms, NIS_SHARPEN_UNIFORM, config.sharpenStrength, tuning.sharpener.ordinal(), tuning.sharpenLimit, 0f);
+            updateStaticUniform(uniforms, NIS_SHARPEN_UNIFORM, config.sharpenStrength, tuning.sharpener.shaderId(), tuning.sharpenLimit, 0f);
         }
     }
 

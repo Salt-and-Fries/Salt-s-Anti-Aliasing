@@ -67,7 +67,9 @@ class VulkanShaderCompilerTest {
                 }
                 """;
         var original = VulkanShaderCompiler.compile("terrain-original", source, Shaderc.shaderc_fragment_shader).reflection();
-        var patched = VulkanShaderCompiler.compile("terrain-biased", TerrainTextureDetail.patchLegacy(source), Shaderc.shaderc_fragment_shader).reflection();
+        String fragment = TerrainTextureDetail.patchLegacy(source);
+        assertTrue(fragment.contains("layout(location=0) centroid in vec2 texCoord0;"));
+        var patched = VulkanShaderCompiler.compile("terrain-biased", fragment, Shaderc.shaderc_fragment_shader).reflection();
         var before = original.descriptors().stream().filter(d -> d.kind() == SpirvReflection.Kind.UNIFORM_BUFFER).findFirst().orElseThrow();
         var after = patched.descriptors().stream().filter(d -> d.kind() == SpirvReflection.Kind.UNIFORM_BUFFER).findFirst().orElseThrow();
         assertEquals(before.bytes(), after.bytes());
@@ -78,6 +80,43 @@ class VulkanShaderCompilerTest {
             assertEquals(steps, decodedSteps);
             assertEquals(cutoff, encoded - decodedSteps * 2f, 0.000002f);
         }
+    }
+
+    @Test void legacyOpaqueTerrainUsesCentroidWithoutAddingACutoffOrMipBias() {
+        String source = """
+                #version 450
+                layout(early_fragment_tests) in;
+                layout(binding=2) uniform sampler2D Sampler0;
+                layout(location=0) in vec4 vertexColor;
+                layout(location=1) in vec2 texCoord0;
+                layout(location=0) out vec4 color;
+                void main() { color = texture(Sampler0, texCoord0) * vertexColor; }
+                """;
+        String patched = TerrainTextureDetail.patchLegacy(source);
+        assertEquals(source.replace("in vec2 texCoord0;", "centroid in vec2 texCoord0;"), patched);
+        assertEquals(patched, TerrainTextureDetail.patchLegacy(patched));
+        VulkanShaderCompiler.compile("terrain-early-z", patched, Shaderc.shaderc_fragment_shader);
+        String unrelated = source.replace("layout(early_fragment_tests) in;", "");
+        assertEquals(unrelated, TerrainTextureDetail.patchLegacy(unrelated));
+    }
+
+    @Test void terrainCentroidPreservesRgssAndGradientSampling() {
+        String source = """
+                #version 450
+                layout(binding=3) uniform sampler2D Sampler0;
+                layout(binding=1) uniform UBO { vec2 TexelSize; int UseRgss; };
+                layout (location = 1) in vec2 texCoord0;
+                layout(location=0) out vec4 color;
+                void main() {
+                    color = UseRgss == 1 ? textureLod(Sampler0, texCoord0 + 0.25 * TexelSize, 0.0)
+                        : textureGrad(Sampler0, texCoord0, dFdx(texCoord0), dFdy(texCoord0));
+                }
+                """;
+        String patched = TerrainTextureDetail.patch(source);
+        assertTrue(patched.contains("layout (location = 1) centroid in vec2 texCoord0;"));
+        assertTrue(patched.contains("(UseRgss & 1) == 1"));
+        assertEquals(patched, TerrainTextureDetail.patch(patched));
+        VulkanShaderCompiler.compile("terrain-rgss", patched, Shaderc.shaderc_fragment_shader);
     }
 
     @Test void classicTerrainAddsBiasAfterTheOriginalFogFieldsAndPreservesCutout() {
@@ -99,6 +138,7 @@ class VulkanShaderCompilerTest {
                 }
                 """;
         var patched = TerrainTextureDetail.patchClassic(source);
+        assertTrue(patched.contains("layout(location=0) centroid in vec2 texCoord0;"));
         var reflection = VulkanShaderCompiler.compile("classic-terrain-biased", patched,
                 Shaderc.shaderc_fragment_shader).reflection();
         var block = reflection.descriptors().stream()

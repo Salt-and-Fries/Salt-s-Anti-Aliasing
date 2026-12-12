@@ -3,6 +3,7 @@ package org.betterLostItems.salts_anti_aliasing.client.gui;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingMode;
+import org.betterLostItems.salts_anti_aliasing.client.config.RenderTuning;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -57,6 +58,15 @@ final class AntiAliasingUiResourceTest {
                 "options.salts_anti_aliasing.fsr_quality.tooltip"
         )) {
             assertHasKey(translations, key);
+        }
+    }
+
+    @Test
+    void labelsEveryIndependentSharpeningFilter() throws IOException {
+        JsonObject translations = translations();
+        for (var filter : RenderTuning.Sharpener.values()) {
+            assertHasKey(translations, "options.salts_anti_aliasing.value."
+                    + filter.name().toLowerCase(java.util.Locale.ROOT));
         }
     }
 

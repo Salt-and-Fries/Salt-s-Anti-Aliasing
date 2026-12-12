@@ -1,8 +1,9 @@
 package org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu;
 
 import org.betterLostItems.salts_anti_aliasing.client.config.*;
+import org.betterLostItems.salts_anti_aliasing.client.render.common.TerrainInterpolation;
 
-/** Uses the spare high bits of VulkanMod's terrain-only RGSS uniform without changing its ABI. */
+/** Terrain atlas interpolation and texture detail for VulkanMod's shared shader modules. */
 public final class TerrainTextureDetail {
     private static final String MARKER = "// Salt's terrain MIP adjustment";
     private TerrainTextureDetail() {}
@@ -19,6 +20,7 @@ public final class TerrainTextureDetail {
     }
     public static String patch(String source) {
         if (source == null || source.contains(MARKER) || !source.contains("int UseRgss;") || !source.contains("TexelSize")) return source;
+        source = TerrainInterpolation.patch(source);
         int end = source.indexOf('\n');
         if (end < 0) return source;
         String macros = """
@@ -32,8 +34,13 @@ public final class TerrainTextureDetail {
 
     /** Older terrain shaders have no RGSS uniform. Their terrain-only cutoff leaves integer lanes free. */
     public static String patchLegacy(String source) {
-        if (source == null || source.contains(MARKER) || !source.contains("float AlphaCutout;")
-                || !source.contains("color.a < AlphaCutout")) return source;
+        if (source == null || source.contains(MARKER)) return source;
+        // The opaque early-Z variant has no cutoff field to carry a MIP bias.
+        if (source.contains("layout(early_fragment_tests) in;")
+                && source.contains("texture(Sampler0, texCoord0) * vertexColor"))
+            return TerrainInterpolation.patch(source);
+        if (!source.contains("float AlphaCutout;") || !source.contains("color.a < AlphaCutout")) return source;
+        source = TerrainInterpolation.patch(source);
         int end = source.indexOf('\n');
         if (end < 0) return source;
         String macros = """
@@ -51,7 +58,8 @@ public final class TerrainTextureDetail {
     public static String patchClassic(String source) {
         if (source == null || source.contains(MARKER) || !source.contains("float FogEnd;")
                 || !source.contains("texture(Sampler0, texCoord0)")) return source;
-        return source.replace("float FogEnd;", "float FogEnd;\n    float SaltsMipBias;\n    " + MARKER)
+        return TerrainInterpolation.patch(source)
+                .replace("float FogEnd;", "float FogEnd;\n    float SaltsMipBias;\n    " + MARKER)
                 .replace("texture(Sampler0, texCoord0)", "texture(Sampler0, texCoord0, SaltsMipBias)");
     }
 }

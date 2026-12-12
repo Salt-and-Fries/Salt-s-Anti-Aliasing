@@ -27,7 +27,7 @@ public final class TemporalView {
 
     public void prepare(Object world, Object perspective, Object cameraEntity, AntiAliasingConfig config,
                         int width, int height, int outputWidth) {
-        int nextPhases = config.mode == AntiAliasingMode.TAA ? config.tuning.taaJitterPhases
+        int nextPhases = config.usesTaa() ? config.tuning.taaJitterPhases
                 : config.mode.usesSgsr2QualityControl() ? 32
                 : Math.max(8, Math.min(128, Math.round(8f * outputWidth * outputWidth / ((float) width * width))));
         if (world != this.world || perspective != this.perspective || cameraEntity != this.cameraEntity || config.mode != mode
@@ -73,7 +73,7 @@ public final class TemporalView {
     }
 
     public void invalidate() {
-        pendingReset = true; historyValid = false; initialized = false; phase = 0;
+        pendingReset = true; historyValid = false; initialized = false; captured = false; phase = 0;
         jitterX = jitterY = previousJitterX = previousJitterY = 0;
     }
 

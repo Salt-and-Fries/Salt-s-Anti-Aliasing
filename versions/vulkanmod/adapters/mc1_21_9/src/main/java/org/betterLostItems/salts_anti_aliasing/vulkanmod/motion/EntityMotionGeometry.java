@@ -126,7 +126,7 @@ public final class EntityMotionGeometry {
     private EntityMotionGeometry() {}
 
     public static void beginFrame(AntiAliasingConfig config) {
-        enabled = config.mode.usesHistoryBuffers() && config.tuning.entityMotion;
+        enabled = config.usesHistoryBuffers() && config.tuning.entityMotion;
         vertexBudget = config.tuning.motionVertexBudget.vertices();
         matches = null;
         PREVIOUS_INVALID.clear();

@@ -23,6 +23,14 @@ public final class NativeVulkanSetup {
     private static VulkanFrameGenerationQueuePlanner.Plan queues;
     private static boolean frameGenerationFeatures;
     private static boolean dynamicRendering;
+    private static int framebufferSamples;
+    private static int maximumSceneDimension;
+    public static int spatialSampleMask() { return dynamicRendering ? framebufferSamples : 0; }
+
+    public static void checkSceneSize(int width, int height) {
+        if (maximumSceneDimension > 0 && (width > maximumSceneDimension || height > maximumSceneDimension))
+            throw new IllegalArgumentException("Requested scene exceeds the GPU limit of " + maximumSceneDimension + " pixels per axis");
+    }
     public static boolean dynamicRenderingEnabled() { return dynamicRendering; }
     private NativeVulkanSetup() {}
 
@@ -155,6 +163,13 @@ public final class NativeVulkanSetup {
         org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.VulkanContext.idleBarrier(
                 org.betterLostItems.salts_anti_aliasing.client.render.vulkan.fsr.FsrRuntime.instance()::waitForPresents);
         var physical = device.getPhysicalDevice();
+        try (var stack = MemoryStack.stackPush()) {
+            var properties = VkPhysicalDeviceProperties.calloc(stack);
+            vkGetPhysicalDeviceProperties(physical, properties);
+            var limits = properties.limits();
+            framebufferSamples = limits.framebufferColorSampleCounts() & limits.framebufferDepthSampleCounts();
+            maximumSceneDimension = Math.min(limits.maxImageDimension2D(), Math.min(limits.maxFramebufferWidth(), limits.maxFramebufferHeight()));
+        }
         var info = new VulkanNativeDeviceInfo(physical.getInstance().address(), physical.address(), device.address(),
                 gameQueue.address(), graphicsFamily,
                 queue(device, queues == null ? null : queues.asyncCompute()), queues == null ? -1 : queues.asyncCompute().family(),

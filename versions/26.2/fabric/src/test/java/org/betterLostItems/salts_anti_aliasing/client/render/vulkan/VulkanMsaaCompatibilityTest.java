@@ -2,6 +2,7 @@ package org.betterLostItems.salts_anti_aliasing.client.render.vulkan;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -35,6 +36,16 @@ class VulkanMsaaCompatibilityTest {
         assertEquals(2, VulkanMsaaCompatibility.bestSupportedSampleCount(supportedSamples, 4));
         assertEquals(1, VulkanMsaaCompatibility.bestSupportedSampleCount(supportedSamples, 1));
         assertEquals(1, VulkanMsaaCompatibility.bestSupportedSampleCount(1, 16));
+    }
+
+    @Test
+    void allocationRetriesOnlyUseCountsSupportedByBothImages() {
+        int color = 1 | 2 | 4 | 8;
+        int depth = 1 | 2 | 8 | 16;
+        assertArrayEquals(new int[]{8, 2}, VulkanMsaaCompatibility.allocationSampleCounts(color & depth, 16));
+        assertArrayEquals(new int[]{2}, VulkanMsaaCompatibility.allocationSampleCounts(color & depth, 4));
+        assertArrayEquals(new int[0], VulkanMsaaCompatibility.allocationSampleCounts(1 | 8, 4));
+        assertArrayEquals(new int[]{4, 2}, VulkanMsaaCompatibility.allocationSampleCounts(color, 4));
     }
 
     @Test

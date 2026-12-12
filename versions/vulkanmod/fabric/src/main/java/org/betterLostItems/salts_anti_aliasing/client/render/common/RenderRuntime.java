@@ -88,6 +88,9 @@ public final class RenderRuntime {
     public String backendName() { return "VulkanMod"; }
     public String describePlan() { return backendName() + " / " + activeMode().displayName(); }
     public String renderStatusText() { return adapter.status(); }
+    public java.util.List<MsaaSampleLevel> spatialSamples() {
+        return RenderTuning.spatialSamples(org.betterLostItems.salts_anti_aliasing.vulkanmod.NativeVulkanSetup.spatialSampleMask());
+    }
     public boolean debugViewsEnabled() { return configSnapshot().debugViewsEnabled; }
     public org.betterLostItems.salts_anti_aliasing.client.debug.EdgeDebugStats edgeDebugStats() { return adapter.edgeStats(); }
     public String allocationStatusText() { return adapter.allocations(); }
@@ -114,13 +117,11 @@ public final class RenderRuntime {
                 case MSAA -> {c.msaaSampleLevel=defaults.msaaSampleLevel;c.msaaAlphaToCoverage=defaults.msaaAlphaToCoverage;}
                 case SSAA -> {c.ssaaScaleLevel=defaults.ssaaScaleLevel;c.tuning.ssaaFilter=defaults.tuning.ssaaFilter;c.tuning.ssaaLinearLight=defaults.tuning.ssaaLinearLight;}
                 case SMAA -> c.tuning.smaaQuality=defaults.tuning.smaaQuality;
-                case NIS_UPSCALE,FSR1_UPSCALE -> {c.nisUpscaleQualityPreset=defaults.nisUpscaleQualityPreset;c.tuning.spatialAa=defaults.tuning.spatialAa;c.tuning.smaaQuality=defaults.tuning.smaaQuality;}
+                case NIS_UPSCALE,FSR1_UPSCALE -> {c.nisUpscaleQualityPreset=defaults.nisUpscaleQualityPreset;}
                 case TAA -> {c.tuning.taaHistoryFilter=defaults.tuning.taaHistoryFilter;c.tuning.taaJitterPhases=defaults.tuning.taaJitterPhases;}
                 case SGSR1_UPSCALE -> {
                     c.sgsr1QualityPreset=defaults.sgsr1QualityPreset;
                     c.tuning.sgsr1EdgeDirection=defaults.tuning.sgsr1EdgeDirection;
-                    c.tuning.spatialAa=defaults.tuning.spatialAa;
-                    c.tuning.smaaQuality=defaults.tuning.smaaQuality;
                 }
                 case SGSR2_SUPER_RESOLUTION -> c.sgsr2QualityPreset=defaults.sgsr2QualityPreset;
                 case XESS_SUPER_RESOLUTION -> c.xessQualityPreset=defaults.xessQualityPreset;
@@ -134,10 +135,7 @@ public final class RenderRuntime {
                 c.tuning.upscalerHandAlphaToCoverage=defaults.tuning.upscalerHandAlphaToCoverage;
                 c.tuning.mipBiasMode=defaults.tuning.mipBiasMode;c.tuning.mipBias=defaults.tuning.mipBias;c.tuning.mipBiasOffset=defaults.tuning.mipBiasOffset;
             }
-            if(c.mode==AntiAliasingMode.NIS_UPSCALE || c.mode==AntiAliasingMode.FSR1_UPSCALE || c.mode.usesSgsr1QualityControl())
-                for(var pre:java.util.List.of(AntiAliasingMode.FXAA,AntiAliasingMode.SMAA))
-                    for(var setting:org.betterLostItems.salts_anti_aliasing.client.config.NumericTuningSetting.forMode(pre,true))
-                        setting.reset(c.tuning,defaults.tuning);
+            if (c.mode.usesSpatialUpscaleQualityControl()) c.tuning.resetSpatialAa(defaults.tuning);
         });
         rebuildPipeline();retryRendering();
     }

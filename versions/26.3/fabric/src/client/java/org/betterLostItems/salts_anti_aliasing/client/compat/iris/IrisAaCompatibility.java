@@ -19,7 +19,7 @@ public final class IrisAaCompatibility {
         if (runtime == null) return false;
         AntiAliasingMode mode = runtime.activeMode();
         return mode != AntiAliasingMode.OFF && runtime.canConfigureMode(mode)
-                && (mode != AntiAliasingMode.MSAA || !IrisMsaaPasses.usesPackAaFallback());
+                && (!runtime.configSnapshot().usesSceneMsaa() || !IrisMsaaPasses.usesPackAaFallback());
     }
 
     public static void update(Minecraft minecraft) {

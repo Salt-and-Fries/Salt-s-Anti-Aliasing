@@ -9,11 +9,12 @@ import net.minecraft.client.renderer.ShaderDefines;
 import net.minecraft.resources.Identifier;
 
 import org.betterLostItems.salts_anti_aliasing.client.config.*;
+import org.betterLostItems.salts_anti_aliasing.client.render.common.TerrainInterpolation;
 import org.betterLostItems.salts_anti_aliasing.mixin.client.RenderPipelineAccessor;
 
 import java.util.*;
 
-/** Bounded, immutable terrain pipeline variants for optional temporal-upscaler MIP bias. */
+/** Terrain atlas interpolation and optional upscaler MIP bias. */
 public final class VulkanTextureDetail {
     private static final String DEFINE = "SALTS_MIP_BIAS";
     private static final Map<RenderPipeline, Map<Integer, RenderPipeline>> VARIANTS =
@@ -83,10 +84,15 @@ public final class VulkanTextureDetail {
     }
 
     public static ShaderSource wrapSource(RenderPipeline pipeline, ShaderSource source) {
-        if (!pipeline.getShaderDefines().values().containsKey(DEFINE)) return source;
+        Identifier fragment = pipeline.getFragmentShader();
+        if (fragment == null || !TextureDetailShaderPatch.supportsTerrainShader(fragment.toString()))
+            return source;
+        boolean mipBias = pipeline.getShaderDefines().values().containsKey(DEFINE);
         return (id, type) -> {
             String text = source.get(id, type);
-            return text != null && type == ShaderType.FRAGMENT ? TextureDetailShaderPatch.patch(text) : text;
+            if (text == null || type != ShaderType.FRAGMENT) return text;
+            String terrain = TerrainInterpolation.patch(text);
+            return mipBias ? TextureDetailShaderPatch.patch(terrain) : terrain;
         };
     }
 }

@@ -116,7 +116,7 @@ public final class VulkanScenePostProcessor implements ScenePostProcessor {
                 return;
             }
 
-            if (!config.mode.usesHistoryBuffers()) {
+            if (!config.usesHistoryBuffers()) {
                 VulkanSceneTemporalController.instance().resetForInactiveMode();
             }
 
@@ -138,7 +138,7 @@ public final class VulkanScenePostProcessor implements ScenePostProcessor {
             if(view==org.betterLostItems.salts_anti_aliasing.client.config.RenderTuning.DebugView.MOTION_VECTORS
                     || view==org.betterLostItems.salts_anti_aliasing.client.config.RenderTuning.DebugView.REACTIVE_MASK) {
                 boolean motion=view==org.betterLostItems.salts_anti_aliasing.client.config.RenderTuning.DebugView.MOTION_VECTORS;
-                RenderTarget source=config.mode==AntiAliasingMode.TAA?VulkanSceneTemporalController.instance().motionTarget():
+                RenderTarget source=config.usesTaa()?VulkanSceneTemporalController.instance().motionTarget():
                     config.mode.usesSgsr2QualityControl()?
                         (motion?VulkanSceneSgsrController.instance().motionTarget():null):
                     config.mode.usesXessQualityControl()?

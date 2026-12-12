@@ -35,7 +35,29 @@ final class MethodTuningControls {
                         (t, v) -> t.upscalerHandAlphaToCoverage = v);
             }
         }
-        if (mode == AntiAliasingMode.SSAA) {
+        if (mode.usesSpatialUpscaleQualityControl()) {
+            var samples = runtime.spatialSamples();
+            var methods = EnumSet.allOf(RenderTuning.SpatialAa.class);
+            if (samples.isEmpty()) methods.remove(RenderTuning.SpatialAa.MSAA);
+            choice(list, "spatial_aa", List.copyOf(methods),
+                    () -> runtime.configSnapshot().tuning.spatialAa,
+                    v -> runtime.editSettings(c -> c.tuning.spatialAa = v));
+            if (config.spatialAa() == RenderTuning.SpatialAa.MSAA && !samples.isEmpty()) {
+                choice(list, "spatial_msaa_samples", samples,
+                        () -> runtime.configSnapshot().tuning.spatialMsaaSamples,
+                        v -> runtime.editSettings(c -> c.tuning.spatialMsaaSamples = v));
+                if (advanced) toggle(list, runtime, "spatial_alpha_to_coverage",
+                        t -> t.spatialAlphaToCoverage, (t, v) -> t.spatialAlphaToCoverage = v);
+            }
+            if (config.spatialAa() == RenderTuning.SpatialAa.SSAA)
+                choice(list, "spatial_ssaa_scale", RenderTuning.SPATIAL_SCALES,
+                        () -> runtime.configSnapshot().tuning.spatialSsaaScale,
+                        v -> runtime.editSettings(c -> c.tuning.spatialSsaaScale = v));
+            for (var setting : NumericTuningSetting.forMode(config.spatialAa().method(), advanced))
+                add(list, new TuningSliderWidget(runtime, setting));
+        }
+        if (mode == AntiAliasingMode.SMAA || config.spatialAa() == RenderTuning.SpatialAa.SMAA) smaa(list, runtime);
+        if (mode == AntiAliasingMode.SSAA || config.spatialAa() == RenderTuning.SpatialAa.SSAA) {
             cycle(
                     list,
                     runtime,
@@ -50,29 +72,8 @@ final class MethodTuningControls {
                     t -> t.ssaaLinearLight,
                     (t, v) -> t.ssaaLinearLight = v);
         }
-        if (mode == AntiAliasingMode.SMAA) smaa(list, runtime);
-        if (mode.usesSpatialUpscaleQualityControl()) {
-            cycle(
-                    list,
-                    runtime,
-                    "spatial_aa",
-                    RenderTuning.SpatialAa.values(),
-                    t -> t.spatialAa,
-                    (t, v) -> t.spatialAa = v);
-            if (config.tuning.spatialAa == RenderTuning.SpatialAa.SMAA) smaa(list, runtime);
-            if (advanced) {
-                AntiAliasingMode pre =
-                        config.tuning.spatialAa == RenderTuning.SpatialAa.FXAA
-                                ? AntiAliasingMode.FXAA
-                                : config.tuning.spatialAa == RenderTuning.SpatialAa.SMAA
-                                        ? AntiAliasingMode.SMAA
-                                        : AntiAliasingMode.OFF;
-                for (var setting : NumericTuningSetting.forMode(pre, true))
-                    add(list, new TuningSliderWidget(runtime, setting));
-            }
-        }
         if (advanced && mode.usesSgsr1QualityControl()) toggle(list,runtime,"sgsr1_edge_direction",t -> t.sgsr1EdgeDirection,(t,v) -> t.sgsr1EdgeDirection=v);
-        if (mode.usesHistoryBuffers()) {
+        if (config.usesHistoryBuffers()) {
             if (advanced) cycle(list, runtime, "motion_vertex_budget", RenderTuning.MotionVertexBudget.values(),
                     t -> t.motionVertexBudget, (t, v) -> t.motionVertexBudget = v);
             toggle(
@@ -82,7 +83,7 @@ final class MethodTuningControls {
                     t -> t.entityMotion,
                     (t, v) -> t.entityMotion = v);
         }
-        if (mode == AntiAliasingMode.TAA && advanced) {
+        if (config.usesTaa() && advanced) {
             cycle(
                     list,
                     runtime,
@@ -100,14 +101,14 @@ final class MethodTuningControls {
         for (var setting : NumericTuningSetting.forMode(mode, advanced))
             add(list, new TuningSliderWidget(runtime, setting));
         if (advanced && !mode.usesNativeFsrSharpening()) {
-            cycle(
-                    list,
-                    runtime,
-                    "sharpener",
-                    RenderTuning.Sharpener.values(),
-                    t -> t.sharpener,
-                    (t, v) -> t.sharpener = v);
-            add(list, new TuningSliderWidget(runtime, NumericTuningSetting.SHARPEN_LIMIT));
+            var limit = new TuningSliderWidget(runtime, NumericTuningSetting.SHARPEN_LIMIT);
+            limit.active = config.tuning.sharpener != RenderTuning.Sharpener.NIS;
+            choice(list, "sharpener", List.of(RenderTuning.Sharpener.values()),
+                    () -> runtime.configSnapshot().tuning.sharpener, filter -> {
+                        runtime.editTuning(t -> t.sharpener = filter);
+                        limit.active = filter != RenderTuning.Sharpener.NIS;
+                    });
+            add(list, limit);
         }
         if (advanced
                 && (mode.usesXessQualityControl() || mode.usesSgsr2QualityControl() || mode == AntiAliasingMode.DLSS_SUPER_RESOLUTION
@@ -153,7 +154,7 @@ final class MethodTuningControls {
             var views =
                     new ArrayList<RenderTuning.DebugView>(
                             List.of(RenderTuning.DebugView.NONE, RenderTuning.DebugView.EDGES));
-            if (mode == AntiAliasingMode.TAA)
+            if (config.usesTaa())
                 views.addAll(
                         List.of(
                                 RenderTuning.DebugView.HISTORY_WEIGHT,
@@ -161,7 +162,7 @@ final class MethodTuningControls {
                                 RenderTuning.DebugView.LUMA_CONFIDENCE,
                                 RenderTuning.DebugView.CLIPPING_CONFIDENCE,
                                 RenderTuning.DebugView.MOTION_CONFIDENCE));
-            if (mode.usesHistoryBuffers()) views.add(RenderTuning.DebugView.MOTION_VECTORS);
+            if (config.usesHistoryBuffers()) views.add(RenderTuning.DebugView.MOTION_VECTORS);
             if (mode.usesFsrQualityControl())
                 views.add(RenderTuning.DebugView.REACTIVE_MASK);
             choice(
@@ -242,6 +243,8 @@ final class MethodTuningControls {
 
     private static Component value(Object v) {
         if (v instanceof Boolean b) return Component.translatable(b ? "options.on" : "options.off");
+        if (v instanceof MsaaSampleLevel samples) return Component.literal(samples.label());
+        if (v instanceof SsaaScaleLevel scale) return Component.literal(scale.label());
         if (v instanceof Enum<?> e)
             return Component.translatable(
                     "options.salts_anti_aliasing.value." + e.name().toLowerCase(Locale.ROOT));

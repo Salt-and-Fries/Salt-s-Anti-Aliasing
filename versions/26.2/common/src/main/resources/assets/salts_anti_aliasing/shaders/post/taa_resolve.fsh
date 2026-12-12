@@ -101,6 +101,66 @@ vec3 sampleHistoryCatmullRom(vec2 uv) {
     return result;
 }
 
+void resolveHistory(vec3 currentValue, vec3 historyValue, vec3 clippedHistory,
+        float depthConfidence, float motionPixels, bool stationary) {
+    // A jittered edge can legitimately oscillate between its two endpoint colors.
+    // For a fixed view reject only luminance outside the supported color range.
+    float referenceLuma = stationary ? historyValue.x : currentValue.x;
+    float lumaScale = max(max(abs(referenceLuma), abs(clippedHistory.x)), 0.1);
+    float relativeLumaError = abs(referenceLuma - clippedHistory.x) / lumaScale;
+    float lumaConfidence = 1.0 - smoothstep(0.04, 0.25, relativeLumaError * max(LumaRejection, 0.0001));
+    float clippingConfidence = 1.0 - smoothstep(0.02, 0.30, length(historyValue - clippedHistory));
+    float motionConfidence = 1.0 / (1.0 + motionPixels * 0.025);
+    float cameraConfidence = mix(1.0, 0.65, clamp(CameraMotion, 0.0, 1.0));
+
+    // Extend the effective sample count on stable pixels to span the jitter cycle.
+    // Zero still disables history and each new subpixel sample retains at least 2%.
+    float weight = stationary ? 3.0 * BaseHistoryWeight / (1.0 + 2.0 * BaseHistoryWeight) : BaseHistoryWeight;
+    float historyWeight = clamp(weight * depthConfidence * lumaConfidence
+            * clippingConfidence * motionConfidence * cameraConfidence, 0.0, 0.98);
+    vec3 resolved = mix(currentValue, clippedHistory, historyWeight);
+    float diagnostic = historyWeight;
+    if (ResolveOptions.y == 5.0) diagnostic = depthConfidence;
+    if (ResolveOptions.y == 6.0) diagnostic = lumaConfidence;
+    if (ResolveOptions.y == 7.0) diagnostic = clippingConfidence;
+    if (ResolveOptions.y == 8.0) diagnostic = motionConfidence * cameraConfidence;
+    // RGB history remains the resolved image while alpha carries the selected diagnostic.
+    fragColor = vec4(max(yCoCgToRgb(resolved), vec3(0.0)), diagnostic);
+}
+
+float depthError(float a, float b) {
+    return abs(a - b) / max(max(abs(a), abs(b)), 0.0001);
+}
+
+void resolveStationary(vec3 currentRgb, float currentDepth) {
+    // Both Halton offsets are less than half a texel. The raw center depth
+    // can switch between foreground and sky without any geometry moving.
+    ivec2 center = ivec2(texCoord * InSize);
+    ivec2 last = ivec2(InSize) - 1;
+    float previousDepth = texelFetch(HistoryDepthSampler, center, 0).r;
+    float error = depthError(previousDepth, currentDepth);
+    bool checkFootprint = error * DepthRejection > 0.01;
+    vec3 low = currentRgb;
+    vec3 high = currentRgb;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 pixel = clamp(center + ivec2(x, y), ivec2(0), last);
+            if (checkFootprint) {
+                error = min(error, depthError(previousDepth, texelFetch(CurrentDepthSampler, pixel, 0).r));
+            }
+            // Use raw colors for the range. Filtering these taps would shrink
+            // the range differently at every phase of the jitter sequence.
+            vec3 rgb = texelFetch(CurrentSampler, pixel, 0).rgb;
+            low = min(low, rgb);
+            high = max(high, rgb);
+        }
+    }
+    float confidence = 1.0 - smoothstep(0.01, 0.05, error * DepthRejection);
+    vec3 history = texelFetch(HistorySampler, center, 0).rgb;
+    resolveHistory(rgbToYCoCg(currentRgb), rgbToYCoCg(history),
+            rgbToYCoCg(clamp(history, low, high)), confidence, 0.0, true);
+}
+
 void main() {
     vec2 texel = 1.0 / max(InSize, vec2(1.0));
     // Resolve onto an unjittered output grid. History color is already resolved;
@@ -109,6 +169,12 @@ void main() {
             texel * 0.5, vec2(1.0) - texel * 0.5);
     vec3 currentRgb = texture(CurrentSampler, sourceUv).rgb;
     float currentDepth = texture(CurrentDepthSampler, sourceUv).r;
+    vec2 velocity = texture(MotionSampler, sourceUv).rg;
+    if (BaseHistoryWeight > 0.0 && CameraMotion == 0.0 && all(equal(CameraTranslationToPrevious.xyz, vec3(0.0)))
+            && dot(velocity, velocity) < 0.000001) {
+        resolveStationary(currentRgb, currentDepth);
+        return;
+    }
 
     // Vulkan uses finite reverse-Z: zero is the far clear value and one is near.
     bool skyPixel = currentDepth <= 0.000001;
@@ -142,7 +208,7 @@ void main() {
     }
 
     vec3 previousNdc = previousClip.xyz / previousClip.w;
-    vec2 previousUnjitteredUv = texCoord + texture(MotionSampler,sourceUv).rg * texel;
+    vec2 previousUnjitteredUv = texCoord + velocity * texel;
     vec2 previousJitterUv = vec2(PreviousJitterX, -PreviousJitterY) * texel;
     vec2 historyUv = previousUnjitteredUv;
     vec2 historyMargin = texel * 1.5;
@@ -152,21 +218,27 @@ void main() {
     }
 
     float historyDepth = texture(HistoryDepthSampler, historyUv + previousJitterUv).r;
-    float expectedHistoryDepth = previousNdc.z;
-    float depthScale = max(max(abs(historyDepth), abs(expectedHistoryDepth)), 0.0001);
-    float relativeDepthError = abs(historyDepth - expectedHistoryDepth) / depthScale;
-    // Validate the footprint covered by the previous jittered depth sample. A thin
-    // edge can move between adjacent depth texels without being a disocclusion.
-    for(int y=0;y<2;++y)for(int x=0;x<2;++x) {
-        float d=texture(HistoryDepthSampler,historyUv+previousJitterUv+(vec2(x,y)-0.5)*texel).r;
-        relativeDepthError=min(relativeDepthError,abs(d-expectedHistoryDepth)/max(max(abs(d),abs(expectedHistoryDepth)),0.0001));
+    float depthConfidence;
+    if (skyPixel) {
+        depthConfidence = historyDepth <= 0.000001 ? 1.0 : 0.0;
+    } else {
+        float expectedHistoryDepth = previousNdc.z;
+        float relativeDepthError = depthError(historyDepth, expectedHistoryDepth);
+        // A thin edge can move between adjacent history texels without disoccluding.
+        for (int y = 0; y < 2; ++y) {
+            for (int x = 0; x < 2; ++x) {
+                float depth = texture(HistoryDepthSampler, historyUv + previousJitterUv + (vec2(x, y) - 0.5) * texel).r;
+                relativeDepthError = min(relativeDepthError, depthError(depth, expectedHistoryDepth));
+            }
+        }
+        depthConfidence = 1.0 - smoothstep(0.01, 0.05, relativeDepthError * max(DepthRejection, 0.0001));
     }
-    float depthConfidence = 1.0 - smoothstep(
-        0.01,
-        0.05,
-        relativeDepthError * max(DepthRejection, 0.0001)
-    );
-    if (skyPixel) depthConfidence = historyDepth <= 0.000001 ? 1.0 : 0.0;
+    vec3 currentValue = rgbToYCoCg(currentRgb);
+    bool needsHistoryDiagnostics = ResolveOptions.y >= 5.0 && ResolveOptions.y <= 8.0;
+    if (!needsHistoryDiagnostics && (depthConfidence == 0.0 || BaseHistoryWeight == 0.0)) {
+        fragColor = vec4(max(yCoCgToRgb(currentValue), vec3(0.0)), 0.0);
+        return;
+    }
 
     vec3 neighborhoodMinimum = vec3(100000.0);
     vec3 neighborhoodMaximum = vec3(-100000.0);
@@ -179,7 +251,7 @@ void main() {
                 texel * 0.5,
                 vec2(1.0) - texel * 0.5
             );
-            vec3 sampleValue = rgbToYCoCg(texture(CurrentSampler, sampleUv).rgb);
+            vec3 sampleValue = x == 0 && y == 0 ? currentValue : rgbToYCoCg(texture(CurrentSampler, sampleUv).rgb);
             neighborhoodMinimum = min(neighborhoodMinimum, sampleValue);
             neighborhoodMaximum = max(neighborhoodMaximum, sampleValue);
             neighborhoodMean += sampleValue;
@@ -196,38 +268,6 @@ void main() {
     vec3 historyValue = rgbToYCoCg(ResolveOptions.x > 0.5
             ? sampleHistoryCatmullRom(historyUv) : texture(HistorySampler, historyUv).rgb);
     vec3 clippedHistory = clipToAabb(historyValue, varianceMinimum, varianceMaximum);
-    vec3 currentValue = rgbToYCoCg(currentRgb);
 
-    float lumaScale = max(max(abs(currentValue.x), abs(clippedHistory.x)), 0.1);
-    float relativeLumaError = abs(currentValue.x - clippedHistory.x) / lumaScale;
-    float lumaConfidence = 1.0 - smoothstep(
-        0.04,
-        0.25,
-        relativeLumaError * max(LumaRejection, 0.0001)
-    );
-    float clippingDistance = length(historyValue - clippedHistory);
-    float clippingConfidence = 1.0 - smoothstep(0.02, 0.30, clippingDistance);
-    float motionPixels = length((historyUv - texCoord) * InSize);
-    float motionConfidence = 1.0 / (1.0 + motionPixels * 0.025);
-    float cameraConfidence = mix(1.0, 0.65, clamp(CameraMotion, 0.0, 1.0));
-
-    float historyWeight = clamp(
-        BaseHistoryWeight
-        * depthConfidence
-        * lumaConfidence
-        * clippingConfidence
-        * motionConfidence
-        * cameraConfidence,
-        0.0,
-        0.98
-    );
-
-    vec3 resolved = mix(currentValue, clippedHistory, historyWeight);
-    float diagnostic = historyWeight;
-    if (ResolveOptions.y == 5.0) diagnostic = depthConfidence;
-    if (ResolveOptions.y == 6.0) diagnostic = lumaConfidence;
-    if (ResolveOptions.y == 7.0) diagnostic = clippingConfidence;
-    if (ResolveOptions.y == 8.0) diagnostic = motionConfidence * cameraConfidence;
-    // RGB history remains the resolved image while alpha carries the selected diagnostic.
-    fragColor = vec4(max(yCoCgToRgb(resolved), vec3(0.0)), diagnostic);
+    resolveHistory(currentValue, historyValue, clippedHistory, depthConfidence, length(velocity), false);
 }

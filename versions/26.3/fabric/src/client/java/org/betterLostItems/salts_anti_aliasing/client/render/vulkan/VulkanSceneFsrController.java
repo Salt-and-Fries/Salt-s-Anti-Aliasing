@@ -224,8 +224,8 @@ public final class VulkanSceneFsrController {
 
         AntiAliasingConfig frameConfig = activeConfig == null ? config : activeConfig;
         try {
-            active = false;
             ensureOpaqueSceneCaptured();
+            active = false;
             try(var gpuTiming=VulkanGpuProfiler.scope(config.mode+".decode")) { prepareLinearColorInputs(); }
             try(var gpuTiming=VulkanGpuProfiler.scope(config.mode+".motion")) { generateMotionVectors(); }
             if(frameConfig.mode.usesFsrFrameGeneration()) {

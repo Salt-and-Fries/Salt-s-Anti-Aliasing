@@ -240,6 +240,11 @@ public final class VulkanSceneTemporalController {
      * @param resourcePool resource pool value supplied by the caller or Minecraft callback
      */
     public void apply(GameRenderer gameRenderer, CrossFrameResourcePool resourcePool) {
+        apply(gameRenderer, resourcePool, gameRenderer.mainRenderTarget());
+    }
+
+    /** Spatial pre-AA runs after target redirection ends. History and motion must match the input. */
+    void apply(GameRenderer gameRenderer, CrossFrameResourcePool resourcePool, RenderTarget mainTarget) {
         RenderSystem.assertOnRenderThread();
 
         Minecraft minecraft = Minecraft.getInstance();
@@ -249,7 +254,6 @@ public final class VulkanSceneTemporalController {
             return;
         }
 
-        RenderTarget mainTarget = gameRenderer.mainRenderTarget();
         if (!capturedFrameValid || !mainTarget.hasDepth() || mainTarget.width <= 0 || mainTarget.height <= 0) {
             historyValid = false;
             return;
@@ -327,7 +331,8 @@ public final class VulkanSceneTemporalController {
         historyResetRecorded = false;
         historyResetReason = "none";
         resetHistoryThisFrame = false;
-        org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.success(AntiAliasingMode.TAA, mainTarget.width, mainTarget.height);
+        if (lastTemporalMode == AntiAliasingMode.TAA)
+            org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.success(AntiAliasingMode.TAA, mainTarget.width, mainTarget.height);
     }
 
     /**

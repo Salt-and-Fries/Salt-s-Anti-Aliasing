@@ -60,9 +60,10 @@ public final class IrisMsaaPasses {
 
     private static Settings requested() {
         var runtime = SaltsAntiAliasingClient.runtimeOrNull();
-        if (runtime == null || runtime.activeMode() != AntiAliasingMode.MSAA || !runtime.canUseAntiAliasing()) return OFF;
+        if (runtime == null || !runtime.canUseAntiAliasing()) return OFF;
         var config = runtime.configSnapshot();
-        return new Settings(MsaaSampleLevel.clamp(config.msaaSampleLevel).samples(), config.msaaAlphaToCoverage);
+        if (!config.usesSceneMsaa()) return OFF;
+        return new Settings(MsaaSampleLevel.clamp(config.sceneSamples()).samples(), config.sceneAlphaToCoverage());
     }
 
     public static boolean shouldReloadPipeline() {
@@ -193,6 +194,7 @@ public final class IrisMsaaPasses {
             KHRSynchronization2.vkCmdPipelineBarrier2KHR(command,
                     VkDependencyInfo.calloc(stack).sType$Default().pMemoryBarriers(barrier));
         }
+        VulkanSceneMsaaController.instance().irisResolved(compiled.samples());
         RenderingHealth.success(AntiAliasingMode.MSAA, passWidth, passHeight);
     }
 

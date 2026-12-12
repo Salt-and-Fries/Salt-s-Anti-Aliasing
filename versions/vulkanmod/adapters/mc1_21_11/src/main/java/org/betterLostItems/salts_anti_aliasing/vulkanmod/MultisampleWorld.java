@@ -1,6 +1,7 @@
 package org.betterLostItems.salts_anti_aliasing.vulkanmod;
 
 import net.vulkanmod.vulkan.framebuffer.Framebuffer;
+import net.vulkanmod.vulkan.texture.VulkanImage;
 import net.vulkanmod.vulkan.framebuffer.RenderPass;
 import org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.*;
 import org.lwjgl.system.MemoryStack;
@@ -18,7 +19,12 @@ public final class MultisampleWorld extends Framebuffer implements AutoCloseable
 
     public MultisampleWorld(VulkanContext context, Framebuffer original, VulkanImageResource color,
                             VulkanImageResource depth, int samples, boolean alphaToCoverage, boolean hand) {
-        super(Framebuffer.builder(original.getColorAttachment(), original.getDepthAttachment()));
+        this(context, original.getColorAttachment(), original.getDepthAttachment(), color, depth, samples, alphaToCoverage, hand);
+    }
+
+    MultisampleWorld(VulkanContext context, VulkanImage sceneColor, VulkanImage sceneDepth, VulkanImageResource color,
+                     VulkanImageResource depth, int samples, boolean alphaToCoverage, boolean hand) {
+        super(Framebuffer.builder(sceneColor, sceneDepth));
         target = new VulkanMultisampleTarget(context, color, depth, samples);
         pass = PASSES.computeIfAbsent(new Signature(color.format, depth.format, target.samples, alphaToCoverage, hand),
                 key -> new Pass(this, alphaToCoverage, hand));

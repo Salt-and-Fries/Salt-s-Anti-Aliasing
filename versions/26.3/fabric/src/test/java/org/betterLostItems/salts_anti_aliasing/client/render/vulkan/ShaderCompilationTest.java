@@ -26,6 +26,7 @@ final class ShaderCompilationTest {
                 .replace("#include <salts_anti_aliasing:ffx_a.glsl>", readResource("include/ffx_a.glsl"))
                 .replace("#include <salts_anti_aliasing:ffx_fsr1.glsl>", readResource("include/ffx_fsr1.glsl"))
                 .replace("#include <salts_anti_aliasing:nis_scaler.glsl>", readResource("include/nis_scaler.glsl"))
+                .replace("#include <salts_anti_aliasing:nis_sharpen.glsl>", readResource("include/nis_sharpen.glsl"))
                 .replace("#include <salts_anti_aliasing:smaa.glsl>", readResource("include/smaa.glsl"))
                 .replace("#include <salts_anti_aliasing:temporal_motion.glsl>", readResource("include/temporal_motion.glsl"))
                 .replace("#include <salts_anti_aliasing:temporal_color_rejection.glsl>", readResource("include/temporal_color_rejection.glsl"));

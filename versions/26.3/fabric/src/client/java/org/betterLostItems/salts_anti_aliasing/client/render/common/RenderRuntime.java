@@ -187,7 +187,9 @@ public final class RenderRuntime {
         if (activeMode().usesXessQualityControl() && canUseAntiAliasing() && !XessRuntime.instance().isReady()) return XessRuntime.instance().message();
         if(!canUseAntiAliasing())return "Select Vulkan in Video Settings to use anti aliasing";
         if(Minecraft.getInstance().level==null)return "Ready - enter a world to preview";
-        return RenderingHealth.describe(activeMode());
+        String status = RenderingHealth.describe(activeMode());
+        int samples = VulkanSceneMsaaController.instance().resolvedSamples();
+        return configSnapshot().usesSceneMsaa() && samples > 1 ? status + " / " + samples + "x MSAA" : status;
     }
 
     public void resetMethodSettings() {
@@ -202,13 +204,11 @@ public final class RenderRuntime {
                 case MSAA -> {c.msaaSampleLevel=defaults.msaaSampleLevel;c.msaaAlphaToCoverage=defaults.msaaAlphaToCoverage;}
                 case SSAA -> {c.ssaaScaleLevel=defaults.ssaaScaleLevel;c.tuning.ssaaFilter=defaults.tuning.ssaaFilter;c.tuning.ssaaLinearLight=defaults.tuning.ssaaLinearLight;}
                 case SMAA -> c.tuning.smaaQuality=defaults.tuning.smaaQuality;
-                case NIS_UPSCALE,FSR1_UPSCALE -> {c.nisUpscaleQualityPreset=defaults.nisUpscaleQualityPreset;c.tuning.spatialAa=defaults.tuning.spatialAa;c.tuning.smaaQuality=defaults.tuning.smaaQuality;}
+                case NIS_UPSCALE,FSR1_UPSCALE -> {c.nisUpscaleQualityPreset=defaults.nisUpscaleQualityPreset;}
                 case TAA -> {c.tuning.taaHistoryFilter=defaults.tuning.taaHistoryFilter;c.tuning.taaJitterPhases=defaults.tuning.taaJitterPhases;}
                 case SGSR1_UPSCALE -> {
                     c.sgsr1QualityPreset=defaults.sgsr1QualityPreset;
                     c.tuning.sgsr1EdgeDirection=defaults.tuning.sgsr1EdgeDirection;
-                    c.tuning.spatialAa=defaults.tuning.spatialAa;
-                    c.tuning.smaaQuality=defaults.tuning.smaaQuality;
                 }
                 case SGSR2_SUPER_RESOLUTION -> c.sgsr2QualityPreset=defaults.sgsr2QualityPreset;
                 case XESS_SUPER_RESOLUTION -> c.xessQualityPreset=defaults.xessQualityPreset;
@@ -222,10 +222,7 @@ public final class RenderRuntime {
                 c.tuning.upscalerHandAlphaToCoverage=defaults.tuning.upscalerHandAlphaToCoverage;
                 c.tuning.mipBiasMode=defaults.tuning.mipBiasMode;c.tuning.mipBias=defaults.tuning.mipBias;c.tuning.mipBiasOffset=defaults.tuning.mipBiasOffset;
             }
-            if(c.mode==AntiAliasingMode.NIS_UPSCALE || c.mode==AntiAliasingMode.FSR1_UPSCALE || c.mode.usesSgsr1QualityControl())
-                for(var pre:java.util.List.of(AntiAliasingMode.FXAA,AntiAliasingMode.SMAA))
-                    for(var setting:org.betterLostItems.salts_anti_aliasing.client.config.NumericTuningSetting.forMode(pre,true))
-                        setting.reset(c.tuning,defaults.tuning);
+            if (c.mode.usesSpatialUpscaleQualityControl()) c.tuning.resetSpatialAa(defaults.tuning);
         });
         rebuildPipeline();retryRendering();
     }
@@ -255,8 +252,13 @@ public final class RenderRuntime {
         if (!canUseAntiAliasing()) {
             return false;
         }
-        return switch (renderFrameConfig == null ? activeMode() : renderFrameConfig.mode) {
+        AntiAliasingConfig config = configForRenderFrame();
+        return switch (config.mode) {
             case TAA -> scenePostProcessor.isTemporalResolveAvailable();
+            case NIS_UPSCALE, FSR1_UPSCALE -> config.usesTaa()
+                    && VulkanSceneScaleController.instance().overrideMainTarget() != null;
+            case SGSR1_UPSCALE -> config.usesTaa()
+                    && VulkanSceneSgsrController.instance().overrideMainTarget() != null;
             case XESS_SUPER_RESOLUTION -> VulkanSceneXessController.instance().overrideMainTarget() != null;
             case SGSR2_SUPER_RESOLUTION -> VulkanSceneSgsrController.instance().overrideMainTarget() != null;
             case DLSS_SUPER_RESOLUTION -> VulkanSceneDlssController.instance().overrideMainTarget() != null;
@@ -389,6 +391,10 @@ public final class RenderRuntime {
             rebuildPipeline();
         }
         return sanitizedStrength;
+    }
+
+    public List<MsaaSampleLevel> spatialSamples() {
+        return canUseAntiAliasing() ? RenderTuning.spatialSamples(VulkanSceneMsaaController.spatialSampleMask()) : List.of();
     }
 
     public MsaaSampleLevel msaaSampleLevel() {
@@ -608,12 +614,13 @@ public final class RenderRuntime {
         org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanGpuProfiler.beginFrame();
         scenePostProcessor.maintain(config);
         org.betterLostItems.salts_anti_aliasing.client.render.vulkan.EntityMotionGeometry.beginFrame(config);
-        VulkanSceneMsaaController.instance().beginSceneRendering(gameRenderer, config);
         VulkanSceneDlssController.instance().beginSceneRendering(gameRenderer, config);
         VulkanSceneXessController.instance().beginSceneRendering(gameRenderer, config);
         VulkanSceneSgsrController.instance().beginSceneRendering(gameRenderer, config);
         VulkanSceneFsrController.instance().beginSceneRendering(gameRenderer, config);
         VulkanSceneScaleController.instance().beginSceneRendering(gameRenderer, config);
+        // Nested MSAA must resolve into the scaled scene before the upscaler reads it.
+        VulkanSceneMsaaController.instance().beginSceneRendering(gameRenderer, config);
     }
 
     public void endSceneRendering(GameRenderer gameRenderer) {

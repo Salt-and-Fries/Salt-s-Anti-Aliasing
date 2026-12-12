@@ -2,6 +2,7 @@ package org.betterLostItems.salts_anti_aliasing.client.render.vulkan;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import org.betterLostItems.salts_anti_aliasing.client.render.common.TerrainInterpolation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -24,6 +25,24 @@ final class TextureDetailShaderTest {
     }
 
     @Test
+    void onlyUnqualifiedTerrainAtlasInputsUseCentroidInterpolation() {
+        String otherInputs = """
+                layout(location = 2) in vec2 v_FragDistance;
+                layout(location = 3) flat in vec2 texCoord0;
+                sample in vec2 v_TexCoord;
+                out vec2 texCoord0;
+                // in vec2 texCoord0;
+                """;
+        assertEquals(otherInputs, TerrainInterpolation.patch(otherInputs));
+        assertEquals("centroid in vec2 v_TexCoord; // atlas\n",
+                TerrainInterpolation.patch("in vec2 v_TexCoord; // atlas\n"));
+        String vanilla = "layout(location = 3) in vec2 texCoord0;\n";
+        String patched = TerrainInterpolation.patch(vanilla);
+        assertEquals("layout(location = 3) centroid in vec2 texCoord0;\n", patched);
+        assertEquals(patched, TerrainInterpolation.patch(patched));
+    }
+
+    @Test
     void automaticBiasUsesTheTrueRenderRatioAndBoundsTheVariants() {
         assertEquals(-6, TextureDetailShaderPatch.quarterSteps(true, 0, .5f, 640, 1280));
         assertEquals(-2, TextureDetailShaderPatch.quarterSteps(true, 0, .5f, 640, 1280, false));
@@ -35,14 +54,18 @@ final class TextureDetailShaderTest {
     @ValueSource(strings = {"-3.0", "-1.5", "0.25", "1.0"})
     void biasedGradientAndExplicitLodPathsCompileToSpirv(String bias) {
         String shader =
-                TextureDetailShaderPatch.patch(
+                TextureDetailShaderPatch.patch(TerrainInterpolation.patch(
                         """
                 #version 450
                 uniform sampler2D Atlas;
-                layout(location=0) in vec2 uv;
+                layout(location=0) in vec2 texCoord0;
                 layout(location=0) out vec4 color;
-                void main() { color=(textureGrad(Atlas,uv,dFdx(uv),dFdy(uv))+textureLod(Atlas,uv,2.0))*0.5; }
-                """);
+                void main() {
+                    vec2 uv = texCoord0;
+                    color=(textureGrad(Atlas,uv,dFdx(uv),dFdy(uv))+textureLod(Atlas,uv,2.0))*0.5;
+                }
+                """));
+        assertTrue(shader.contains("centroid in vec2 texCoord0;"));
         long compiler = Shaderc.shaderc_compiler_initialize(),
                 options = Shaderc.shaderc_compile_options_initialize();
         try {

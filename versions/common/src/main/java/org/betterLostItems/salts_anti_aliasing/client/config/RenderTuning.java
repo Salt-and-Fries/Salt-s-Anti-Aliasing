@@ -33,10 +33,26 @@ public final class RenderTuning implements Cloneable {
     }
 
     public enum SpatialAa {
-        OFF,
-        FXAA,
-        SMAA
+        OFF, FXAA, SMAA, TAA, MSAA, SSAA;
+
+        public AntiAliasingMode method() {
+            return AntiAliasingMode.valueOf(name());
+        }
     }
+
+    // A spatial upscaler can already be near native resolution. Keep pre-AA bounded
+    // independently of the much higher standalone quality settings.
+    public static final java.util.List<MsaaSampleLevel> SPATIAL_SAMPLES =
+            java.util.List.of(MsaaSampleLevel.X2, MsaaSampleLevel.X4, MsaaSampleLevel.X8);
+    public static final java.util.List<SsaaScaleLevel> SPATIAL_SCALES =
+            java.util.List.of(SsaaScaleLevel.X125, SsaaScaleLevel.X150, SsaaScaleLevel.X175, SsaaScaleLevel.X200);
+    public static java.util.List<MsaaSampleLevel> spatialSamples(int supportedMask) {
+        return SPATIAL_SAMPLES.stream().filter(level -> (supportedMask & level.samples()) != 0).toList();
+    }
+
+    public MsaaSampleLevel spatialMsaaSamples = MsaaSampleLevel.X4;
+    public boolean spatialAlphaToCoverage = false;
+    public SsaaScaleLevel spatialSsaaScale = SsaaScaleLevel.X125;
 
     public enum HandAa {
         OFF(1), MSAA_2X(2), MSAA_4X(4), MSAA_8X(8);
@@ -59,8 +75,14 @@ public final class RenderTuning implements Cloneable {
     }
 
     public enum Sharpener {
-        ADAPTIVE_CONTRAST,
-        UNSHARP
+        ADAPTIVE_CONTRAST(0),
+        UNSHARP(1),
+        NIS(2);
+
+        // The NisSharpenConfig shader uniform is independent of menu order.
+        private final int shaderId;
+        Sharpener(int shaderId) { this.shaderId = shaderId; }
+        public int shaderId() { return shaderId; }
     }
 
     public enum DebugView {
@@ -100,6 +122,23 @@ public final class RenderTuning implements Cloneable {
     public float sharpenLimit = 0.03f;
     public DebugView debugView = DebugView.NONE;
 
+    public void resetSpatialAa(RenderTuning defaults) {
+        spatialAa = defaults.spatialAa;
+        spatialMsaaSamples = defaults.spatialMsaaSamples;
+        spatialAlphaToCoverage = defaults.spatialAlphaToCoverage;
+        spatialSsaaScale = defaults.spatialSsaaScale;
+        smaaQuality = defaults.smaaQuality;
+        ssaaFilter = defaults.ssaaFilter;
+        ssaaLinearLight = defaults.ssaaLinearLight;
+        taaHistoryFilter = defaults.taaHistoryFilter;
+        taaJitterPhases = defaults.taaJitterPhases;
+        entityMotion = defaults.entityMotion;
+        motionVertexBudget = defaults.motionVertexBudget;
+        for (var pre : SpatialAa.values())
+            for (var setting : NumericTuningSetting.forMode(pre.method(), true))
+                setting.reset(this, defaults);
+    }
+
     public RenderTuning copy() {
         try {
             return (RenderTuning) super.clone();
@@ -137,6 +176,10 @@ public final class RenderTuning implements Cloneable {
         sharpenLimit = finite(sharpenLimit, 0, 0.15f, 0.03f);
         if (smaaQuality == null) smaaQuality = SmaaQuality.ULTRA;
         if (spatialAa == null) spatialAa = SpatialAa.SMAA;
+        spatialMsaaSamples = MsaaSampleLevel.clamp(spatialMsaaSamples);
+        if (!SPATIAL_SAMPLES.contains(spatialMsaaSamples)) spatialMsaaSamples = MsaaSampleLevel.X8;
+        spatialSsaaScale = SsaaScaleLevel.clamp(spatialSsaaScale);
+        if (!SPATIAL_SCALES.contains(spatialSsaaScale)) spatialSsaaScale = SsaaScaleLevel.X200;
         if (ssaaFilter == null) ssaaFilter = SsaaFilter.AREA;
         if (taaHistoryFilter == null) taaHistoryFilter = HistoryFilter.CATMULL_ROM;
         if (sharpener == null) sharpener = Sharpener.ADAPTIVE_CONTRAST;

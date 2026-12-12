@@ -46,7 +46,7 @@ final class VulkanDynamicUniforms {
                 b.putFloat(t.smaaQuality==RenderTuning.SmaaQuality.LOW || t.smaaQuality==RenderTuning.SmaaQuality.MEDIUM?0:25);
             });
             updateUniformBuffer(uniforms,"SsaaConfig",b->{b.putFloat(t.ssaaLinearLight?1:0);b.putFloat(t.ssaaFilter.ordinal());});
-            updateUniformBuffer(uniforms,NIS_SHARPEN_UNIFORM,b->{b.putFloat(config.sharpenStrength);b.putFloat(t.sharpener.ordinal());b.putFloat(t.sharpenLimit);});
+            updateUniformBuffer(uniforms,NIS_SHARPEN_UNIFORM,b->{b.putFloat(config.sharpenStrength);b.putFloat(t.sharpener.shaderId());b.putFloat(t.sharpenLimit);});
         }
     }
 

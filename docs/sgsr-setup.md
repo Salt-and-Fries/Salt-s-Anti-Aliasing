@@ -11,7 +11,9 @@ This Fabric 26.3 / Java 25 branch provides **SGSR 1 Upscale** and **SGSR 2 Super
 
 Each version remembers its own setting. These presets are the mod's scale choices, not a vendor certification program. At 1920×1080 output, Quality uses 1280×720 and Performance uses 960×540. Odd dimensions are rounded and clamped to at least one pixel.
 
-Start with Quality, general sharpening 0%, and automatic or disabled texture MIP bias. SGSR 1 supports Off/FXAA/SMAA pre-AA. Advanced controls expose Qualcomm's default edge threshold 8/255, integrated edge detail 2, and optional directional edges. Its integrated detail remains when separate sharpening is zero. SGSR 2 performs its own temporal AA without another TAA pass afterward. HUD/text remain native; optional hand MSAA runs after reconstruction.
+Start with Quality, general sharpening 0%, and automatic or disabled texture MIP bias. For SGSR 1, choose Off, FXAA, SMAA, TAA, MSAA or SSAA under **Anti aliasing before upscale**. At 1080p output, Quality takes a 1280×720 image. With 125% world SSAA the game renders 1600×900, downsamples to 1280×720, then runs SGSR 1. Hand MSAA runs separately after reconstruction. Text and the HUD stay at native resolution.
+
+Advanced controls expose Qualcomm's default edge threshold 8/255, integrated edge detail 2, and optional directional edges. Its integrated detail remains when separate sharpening is zero. SGSR 2 performs its own temporal AA without another TAA pass afterward.
 
 SGSR 1 can shimmer in motion because it has no temporal history. SGSR 2 can still show rejection, ghosting or detail loss around disocclusions, animated textures and transparency without reliable motion/depth. Low input resolution trades detail for performance. See [tester instructions](sgsr-testing.md).
 

@@ -27,6 +27,7 @@ public final class SaltsVulkanModClient implements ClientModInitializer {
     private static NativeUpscalers nativeUpscalers;
     private static MultisampleWorld msaa;
     private static String msaaKey;
+    private static long worldPassesBeforeFrame;
     private static MultisampleWorld hand;
     private static String handKey;
     private static boolean renderingHand;
@@ -59,14 +60,20 @@ public final class SaltsVulkanModClient implements ClientModInitializer {
                     public void changed(AntiAliasingConfig next) {
                         boolean previousFg = config.mode.usesFsrFrameGeneration();
                         if (config.mode != next.mode || config.debugViewsEnabled != next.debugViewsEnabled) edgeAnalyzer.reset(next.mode);
-                        if (config.mode != next.mode) { temporal.invalidate(); failure = null; }
+                        if (config.sceneInputsChanged(next)) {
+                            temporal.invalidate();
+                            failure = null;
+                        }
                         config = next;
                         updateFrameGeneration(previousFg);
                     }
                     public boolean frameGenerationConnected() { return true; }
                     public org.betterLostItems.salts_anti_aliasing.client.debug.EdgeDebugStats edgeStats() { return edgeAnalyzer.latestStats(); }
                     public void retry() { failure = null; reloadPending = true; temporal.invalidate(); }
-                    public String status() { return failure == null ? config.mode.displayName() + " / VulkanMod" : "AA unavailable; rendering the original scene: " + failure.getMessage(); }
+                    public String status() {
+                        if (failure != null) return "AA unavailable, rendering the original scene. " + failure.getMessage();
+                        return config.mode.displayName() + " / VulkanMod" + (samples() > 1 ? " / " + samples() + "x MSAA" : "");
+                    }
                     public String allocations() { return String.format(java.util.Locale.ROOT, "AA backend images: %.1f MiB", VulkanImageResource.ownedBytes() / 1048576.0); }
                     public String motionSummary() { return "Moving vertices: " + org.betterLostItems.salts_anti_aliasing.vulkanmod.motion.EntityMotionGeometry.coverage().movingVertices() + " / particles: " + particleQuads; }
                     public String motionDetails() { return org.betterLostItems.salts_anti_aliasing.vulkanmod.motion.EntityMotionGeometry.coverage().toString(); }
@@ -95,14 +102,14 @@ public final class SaltsVulkanModClient implements ClientModInitializer {
 
     public static int inputWidth() { return inputWidth; }
     public static int inputHeight() { return inputHeight; }
-    public static int samples() { return config.mode == AntiAliasingMode.MSAA && msaa != null ? msaa.samples() : 1; }
+    public static int samples() { return config.usesSceneMsaa() && msaa != null ? msaa.samples() : 1; }
     public static int handSamples() { return hand == null ? 1 : hand.samples(); }
     public static long worldMultisamplePasses() { return msaa == null ? 0 : msaa.begunPasses(); }
     public static long handMultisamplePasses() { return hand == null ? 0 : hand.begunPasses(); }
     public static MultisampleWorld multisample(Framebuffer framebuffer) {
-        if ((!renderingWorld || config.mode != AntiAliasingMode.MSAA || msaa == null) && !renderingHand) return null;
-        var image = mainFramebuffer().getColorAttachment();
-        return framebuffer.getColorAttachment() != null && framebuffer.getColorAttachment().getId() == image.getId()
+        if ((!renderingWorld || !config.usesSceneMsaa() || msaa == null) && !renderingHand) return null;
+        var target = renderingHand || redirectedScene == null ? output : redirectedScene;
+        return framebuffer.getColorAttachment() != null && framebuffer.getColorAttachment().getId() == attachment(target, false).getId()
                 ? renderingHand ? hand : msaa : null;
     }
     public static RenderTarget sceneOverride() { return renderingWorld ? redirectedScene : null; }
@@ -110,7 +117,7 @@ public final class SaltsVulkanModClient implements ClientModInitializer {
         return renderingWorld && redirectedScene != null
                 && net.vulkanmod.gl.GlFramebuffer.getFramebuffer(redirectedScene.frameBufferId).getFramebuffer() == framebuffer;
     }
-    public static boolean temporalActive() { return renderingWorld && config.mode.usesHistoryBuffers(); }
+    public static boolean temporalActive() { return renderingWorld && config.usesHistoryBuffers(); }
     public static TemporalView temporal() { return temporal; }
 
     public static void resourcesReloaded() { reloadPending = true; }
@@ -139,6 +146,12 @@ public final class SaltsVulkanModClient implements ClientModInitializer {
         var client = Minecraft.getInstance();
         if (client.level == null || failure != null || !Renderer.isRecording()) return;
         if (reloadPending) { releaseGraphics(); reloadPending = false; temporal.invalidate(); }
+        if (!config.usesSceneMsaa() && msaa != null) {
+            VulkanContext.check(VulkanContext.waitIdle(context.device()), "Wait before releasing world MSAA");
+            msaa.close();
+            msaa = null;
+            msaaKey = null;
+        }
         if (config.mode == AntiAliasingMode.OFF && config.sharpenStrength <= 0 && !config.debugViewsEnabled) { temporal.invalidate(); return; }
         if (context == null) {
             context = new VulkanContext(Vulkan.getDevice(), Vulkan.getAllocator());
@@ -156,40 +169,48 @@ public final class SaltsVulkanModClient implements ClientModInitializer {
         }
         output = client.getMainRenderTarget();
         effects.opaque(null);
-        if (config.mode == AntiAliasingMode.MSAA) {
-            var renderer = Renderer.getInstance();
-            renderer.endRenderPass();
-            var color = borrow(output, false);
-            var depth = borrow(output, true);
-            String key = color.format + ":" + depth.format + ":" + color.width + ":" + color.height + ":" + config.msaaSampleLevel + ":" + config.msaaAlphaToCoverage;
-            if (!key.equals(msaaKey)) {
-                VulkanContext.check(org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.VulkanContext.waitIdle(context.device()), "Wait before changing MSAA attachments");
-                if (msaa != null) msaa.close();
-                msaa = new MultisampleWorld(context, mainFramebuffer(), color, depth,
-                        config.msaaSampleLevel.samples(), config.msaaAlphaToCoverage, false);
-                msaaKey = key;
-            }
-            msaa.newFrame(color, depth, net.vulkanmod.vulkan.VRenderSystem.clearColor);
-        }
         if (config.usesInternalResolutionPath()) {
-            int width = Math.max(1, Math.round(output.width * config.sceneRenderScale()));
-            int height = Math.max(1, Math.round(output.height * config.sceneRenderScale()));
+            // During resize the swapchain can still have the previous frame's dimensions.
+            var destination = config.mode.usesSpatialUpscaleQualityControl() ? borrow(output, false) : null;
+            int width = config.sceneDimension(destination == null ? output.width : destination.width);
+            int height = config.sceneDimension(destination == null ? output.height : destination.height);
             if (config.mode.usesDlssQualityControl() || config.mode.usesXessQualityControl() || config.mode.usesFsrQualityControl()) {
                 var resolution = nativeUpscalers.size(config, output.width, output.height);
                 width = resolution.width(); height = resolution.height();
             }
             if (scene == null || scene.width != width || scene.height != height) {
+                NativeVulkanSetup.checkSceneSize(width, height);
                 VulkanContext.check(org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.VulkanContext.waitIdle(context.device()), "Wait before resizing scene");
-                if (scene != null) scene.destroyBuffers();
+                if (scene != null) { scene.destroyBuffers(); scene = null; }
                 scene = new TextureTarget(width, height, true, Minecraft.ON_OSX);
             }
             redirectedScene = scene;
         }
+        if (config.usesSceneMsaa()) {
+            if (!NativeVulkanSetup.dynamicRenderingEnabled())
+                throw new IllegalStateException("World MSAA requires Vulkan dynamic rendering");
+            var renderer = Renderer.getInstance();
+            renderer.endRenderPass();
+            var target = redirectedScene == null ? output : redirectedScene;
+            var color = borrow(target, false);
+            var depth = borrow(target, true);
+            String key = (target == output ? 0L : color.image) + ":" + color.format + ":" + depth.format
+                    + ":" + color.width + ":" + color.height + ":" + config.sceneSamples() + ":" + config.sceneAlphaToCoverage();
+            if (!key.equals(msaaKey)) {
+                VulkanContext.check(org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.VulkanContext.waitIdle(context.device()), "Wait before changing MSAA attachments");
+                if (msaa != null) { msaa.close(); msaa = null; msaaKey = null; }
+                msaa = new MultisampleWorld(context, attachment(target, false), attachment(target, true), color, depth,
+                        config.sceneSamples().samples(), config.sceneAlphaToCoverage(), false);
+                msaaKey = key;
+            }
+            worldPassesBeforeFrame = msaa.begunPasses();
+            msaa.newFrame(color, depth, net.vulkanmod.vulkan.VRenderSystem.clearColor);
+        }
         renderingWorld = true;
-        if (config.mode == AntiAliasingMode.MSAA || redirectedScene != null)
+        if (config.usesSceneMsaa() || redirectedScene != null)
             rebindMainTarget();
         lastMipBias = TerrainTextureDetail.quarterSteps(config, redirectedScene == null ? output.width : redirectedScene.width, output.width);
-        if (config.mode.usesHistoryBuffers()) {
+        if (config.usesHistoryBuffers()) {
             var input = redirectedScene == null ? output : redirectedScene;
             temporal.prepare(client.level, client.options.getCameraType(), client.getCameraEntity(), config,
                     input.width, input.height, output.width);
@@ -302,6 +323,8 @@ public final class SaltsVulkanModClient implements ClientModInitializer {
             var destination = borrow(output, false);
             var sourceColor = source == output ? destination : borrow(source, false);
             var sourceDepth = borrow(source, true);
+            if (config.usesSceneMsaa() && (msaa == null || msaa.begunPasses() == worldPassesBeforeFrame))
+                throw new IllegalStateException("World MSAA did not draw into the active scene");
             effects.motionGeometry(geometry());
             effects.particleGeometry(particles());
             effects.apply(Renderer.getCommandBuffer(), Renderer.getCurrentFrame(), config, sourceColor, sourceDepth, destination, temporal);
@@ -333,7 +356,7 @@ public final class SaltsVulkanModClient implements ClientModInitializer {
     }
 
     private static java.nio.ByteBuffer geometry() {
-        if (!config.mode.usesHistoryBuffers() || temporal.resetHistory()) return null;
+        if (!config.usesHistoryBuffers() || temporal.resetHistory()) return null;
         int count = org.betterLostItems.salts_anti_aliasing.vulkanmod.motion.EntityMotionGeometry.forEachMatched((a, b, primitive) -> {});
         if (count == 0) return null;
         int bytes = count * 24;
@@ -353,7 +376,7 @@ public final class SaltsVulkanModClient implements ClientModInitializer {
 
     private static java.util.List<VulkanPostEffects.ParticleBatch> particles() {
         particleQuads = 0;
-        if (!config.mode.usesHistoryBuffers() || temporal.resetHistory() || !config.tuning.entityMotion) return java.util.List.of();
+        if (!config.usesHistoryBuffers() || temporal.resetHistory() || !config.tuning.entityMotion) return java.util.List.of();
         var groups = new java.util.LinkedHashMap<net.minecraft.resources.ResourceLocation, it.unimi.dsi.fastutil.floats.FloatArrayList>();
         org.betterLostItems.salts_anti_aliasing.vulkanmod.motion.ParticleMotionGeometry.forEach((now, old) -> {
             var data = groups.computeIfAbsent(now.layer().textureAtlasLocation(), key -> new it.unimi.dsi.fastutil.floats.FloatArrayList());
@@ -380,11 +403,15 @@ public final class SaltsVulkanModClient implements ClientModInitializer {
         return batches;
     }
 
-    private static VulkanImageResource borrow(RenderTarget target, boolean depth) {
+    private static VulkanImage attachment(RenderTarget target, boolean depth) {
         // MainTarget's GL ids are aliases and its depth id is never allocated by VulkanMod.
-        VulkanImage image = target == output
+        return target == output
                 ? depth ? mainFramebuffer().getDepthAttachment() : mainFramebuffer().getColorAttachment()
                 : GlTexture.getTexture(depth ? target.getDepthTextureId() : target.getColorTextureId()).getVulkanImage();
+    }
+
+    private static VulkanImageResource borrow(RenderTarget target, boolean depth) {
+        VulkanImage image = attachment(target, depth);
         context.debugName(VK_OBJECT_TYPE_IMAGE, image.getId(),
                 "VulkanMod " + (target == scene ? "AA scene" : "main target") + (depth ? " depth" : " color"));
         return VulkanImageResource.borrow(context, image.getId(), image.getImageView(), image.width, image.height,

@@ -39,8 +39,10 @@ public final class VulkanSceneMsaaController {
     private boolean active;
     private TextureTarget msaaTarget;
     private RenderTarget mainTarget;
-    private GpuTextureView transparencyDepthView;
     private int msaaTargetSamples = 1;
+    private VulkanDevice allocationDevice;
+    private int allocationRequestedSamples;
+    private int resolvedSamples = 1;
     private int lastReportedRequestedSamples;
     private int lastReportedActualSamples;
     private int failedWidth = -1;
@@ -57,13 +59,22 @@ public final class VulkanSceneMsaaController {
         return INSTANCE;
     }
 
+    public int resolvedSamples() { return resolvedSamples; }
+
+    public static int spatialSampleMask() {
+        return VulkanMsaaCapabilities.sceneSampleMask(vulkanDevice(), GpuFormat.RGBA8_UNORM, true, 8);
+    }
+
     public void retry() { clearFailureState(); }
 
     public void beginSceneRendering(GameRenderer gameRenderer, AntiAliasingConfig config) {
         RenderSystem.assertOnRenderThread();
         clearFrameState();
 
-        if (config.mode != AntiAliasingMode.MSAA) {
+        resolvedSamples = 1;
+        if (!config.usesSceneMsaa() || (config.mode.usesSpatialUpscaleQualityControl()
+                && VulkanSceneScaleController.instance().overrideMainTarget() == null
+                && VulkanSceneSgsrController.instance().overrideMainTarget() == null)) {
             leaveMsaaMode();
             return;
         }
@@ -78,7 +89,7 @@ public final class VulkanSceneMsaaController {
             return;
         }
 
-        int requestedSamples = MsaaSampleLevel.clamp(config.msaaSampleLevel).samples();
+        int requestedSamples = MsaaSampleLevel.clamp(config.sceneSamples()).samples();
         if (disabledAfterFailure) {
             if (matchesFailedConfiguration(
                     mainTarget.width,
@@ -96,11 +107,11 @@ public final class VulkanSceneMsaaController {
                     mainTarget.width,
                     mainTarget.height,
                     mainTarget.useDepth,
-                    config.msaaSampleLevel
+                    config.sceneSamples()
             );
             this.mainTarget = mainTarget;
             active = true;
-            VulkanMsaaState.beginScene(config.msaaAlphaToCoverage);
+            VulkanMsaaState.beginScene(config.sceneAlphaToCoverage());
         } catch (RuntimeException exception) {
             disableAfterFailure(
                     "Disabling Vulkan MSAA scene rendering for the current configuration after a setup failure",
@@ -129,11 +140,13 @@ public final class VulkanSceneMsaaController {
                     && mainTarget.getColorTexture() != null
                     && msaaTarget != null
                     && msaaTarget.getColorTexture() != null) {
-            try(var gpuTiming=VulkanGpuProfiler.scope("MSAA.resolve")) { resolveColor(msaaTarget, mainTarget); }
-                org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.success(config.mode,mainTarget.width,mainTarget.height);
+                try (var gpuTiming = VulkanGpuProfiler.scope("MSAA.resolve")) { resolveColor(msaaTarget, mainTarget); }
+                resolvedSamples = msaaTargetSamples;
+                if (config.mode == AntiAliasingMode.MSAA)
+                    org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.success(config.mode,mainTarget.width,mainTarget.height);
             }
         } catch (RuntimeException exception) {
-            int requestedSamples = MsaaSampleLevel.clamp(config.msaaSampleLevel).samples();
+            int requestedSamples = MsaaSampleLevel.clamp(config.sceneSamples()).samples();
             disableAfterFailure(
                     "Disabling Vulkan MSAA scene rendering for the current configuration after a resolve failure",
                     exception,
@@ -151,24 +164,33 @@ public final class VulkanSceneMsaaController {
         return active ? msaaTarget : null;
     }
 
-    /** Called outside render passes after the opaque scene is complete. */
-    public void prepareTransparencyDepth() {
+    /**
+     * 26.2's Improved Transparency pass reads the scene as two sampler2D inputs.
+     * Resolve each requested view before the pass opens. Its later blit still writes
+     * to the multisampled scene, so the normal end-of-scene resolve remains necessary.
+     */
+    public GpuTextureView resolvePostInput(GpuTextureView view) {
         if (!active || mainTarget == null) {
-            return;
+            return view;
         }
-        // Read the original single-sample target without the scene redirection hook.
+        boolean depth = view == msaaTarget.getDepthTextureView();
+        if (!depth && view != msaaTarget.getColorTextureView()) {
+            return view;
+        }
+
+        // Access the underlying single-sample views without redirecting them back to MSAA.
         active = false;
         try {
-            transparencyDepthView = mainTarget.getDepthTextureView();
+            if (depth) {
+                GpuTextureView destination = mainTarget.getDepthTextureView();
+                VulkanDepthResolver.resolve(vulkanDevice(), msaaTarget, destination);
+                return destination;
+            }
+            resolveColor(msaaTarget, mainTarget);
+            return mainTarget.getColorTextureView();
         } finally {
             active = true;
         }
-        VulkanDepthResolver.resolve(vulkanDevice(), msaaTarget, transparencyDepthView);
-    }
-
-    public GpuTextureView transparencyDepthView(RenderTarget target) {
-        return active && target == msaaTarget && transparencyDepthView != null
-                ? transparencyDepthView : target.getDepthTextureView();
     }
 
     public GpuTexture overrideColorTexture(RenderTarget target) {
@@ -217,7 +239,7 @@ public final class VulkanSceneMsaaController {
         return true;
     }
 
-    private int ensureMsaaTargetWithFallback(
+    private void ensureMsaaTargetWithFallback(
             int width,
             int height,
             boolean useDepth,
@@ -225,27 +247,29 @@ public final class VulkanSceneMsaaController {
     ) {
         RuntimeException lastFailure = null;
         int requestedSamples = MsaaSampleLevel.clamp(requestedLevel).samples();
-        int supportedSamples = VulkanMsaaCapabilities.bestSupportedSceneSamples(
-                vulkanDevice(),
-                GpuFormat.RGBA8_UNORM,
-                useDepth,
-                requestedSamples
-        );
-
-        if (supportedSamples <= 1) {
+        VulkanDevice device = vulkanDevice();
+        if (allocationDevice != null && allocationDevice != device) {
+            destroyResources();
+        }
+        // Keep a successful lower allocation until the request changes or the user retries.
+        if (msaaTarget != null && allocationRequestedSamples == requestedSamples
+                && msaaTarget.width == width && msaaTarget.height == height && msaaTarget.useDepth == useDepth) {
+            return;
+        }
+        int mask = VulkanMsaaCapabilities.sceneSampleMask(device, GpuFormat.RGBA8_UNORM, useDepth, requestedSamples);
+        int[] attempts = VulkanMsaaCompatibility.allocationSampleCounts(mask, requestedSamples);
+        if (attempts.length == 0) {
             throw new IllegalStateException("Vulkan device does not support multisampled scene color/depth targets");
         }
 
-        for (MsaaSampleLevel level : MsaaSampleLevel.valuesDescending()) {
-            int samples = level.samples();
-            if (samples > requestedSamples || samples > supportedSamples) {
-                continue;
-            }
-
+        int supportedSamples = attempts[0];
+        for (int samples : attempts) {
             try {
                 ensureMsaaTarget(width, height, useDepth, samples);
+                allocationDevice = device;
+                allocationRequestedSamples = requestedSamples;
                 reportSampleFallback(requestedSamples, samples, supportedSamples, lastFailure);
-                return samples;
+                return;
             } catch (RuntimeException exception) {
                 lastFailure = exception;
                 MetricsDiagnostics.warnOnce(
@@ -454,9 +478,11 @@ public final class VulkanSceneMsaaController {
                 targetTexture,
                 KHRSynchronization2.VK_PIPELINE_STAGE_2_RESOLVE_BIT_KHR,
                 KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
-                KHRSynchronization2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
                 KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT_KHR
                         | KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR
         );
         pipelineBarrier(commandBuffer, stack, barriers);
     }
@@ -575,6 +601,7 @@ public final class VulkanSceneMsaaController {
         failedHeight = -1;
         failedUseDepth = false;
         failedRequestedSamples = -1;
+        allocationRequestedSamples = 0;
     }
 
     private void destroyResources() {
@@ -592,12 +619,13 @@ public final class VulkanSceneMsaaController {
             msaaTarget = null;
         }
         msaaTargetSamples = 1;
+        allocationDevice = null;
+        allocationRequestedSamples = 0;
     }
 
     private void clearFrameState() {
         active = false;
         mainTarget = null;
-        transparencyDepthView = null;
         VulkanMsaaState.endScene();
     }
 }

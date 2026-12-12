@@ -58,7 +58,7 @@ final class VulkanFsrTemporalMaskRenderer {
         INSTANCE.configBuffer = null;
     }
 
-    void render(
+    boolean render(
             RenderTarget currentColor,
             RenderTarget currentOpaque,
             RenderTarget previousColor,
@@ -87,7 +87,7 @@ final class VulkanFsrTemporalMaskRenderer {
                     "reactiveMask", hasColor(reactiveMask),
                     "transparencyMask", hasColor(transparencyMask)
             );
-            return;
+            return false;
         }
 
         ensurePipeline();
@@ -119,6 +119,7 @@ final class VulkanFsrTemporalMaskRenderer {
             bindNearest(renderPass, "MotionVectorSampler", motionVectors);
             renderPass.draw(3, 1, 0, 0);
         }
+        return true;
     }
 
     private void ensurePipeline() {

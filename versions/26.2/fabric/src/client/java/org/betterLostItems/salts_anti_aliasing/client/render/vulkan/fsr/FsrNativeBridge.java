@@ -29,6 +29,8 @@ final class FsrNativeBridge {
     private VulkanNativeDeviceInfo initializedDeviceInfo;
     private FsrNativeConfiguration initializedConfiguration;
     private boolean surfaceReconfigurationRequested;
+    private FsrQualityPreset optimalSettingsPreset;
+    private FsrOptimalSettings optimalSettings;
 
     FsrRuntimeStatus configure(FsrNativeConfiguration configuration, VulkanNativeDeviceInfo deviceInfo) {
         FsrRuntimeStatus validationStatus = configuration.validate();
@@ -71,6 +73,7 @@ final class FsrNativeBridge {
                     "newDevice", deviceInfo
             );
             shutdownNative();
+            optimalSettings = null;
             initialized = false;
             initializedDeviceInfo = null;
             initializedConfiguration = null;
@@ -158,6 +161,10 @@ final class FsrNativeBridge {
         if (!initialized || outputWidth <= 0 || outputHeight <= 0) {
             return FsrOptimalSettings.fallback(preset, outputWidth, outputHeight);
         }
+        if (optimalSettings != null && optimalSettingsPreset == preset
+                && optimalSettings.outputWidth() == outputWidth && optimalSettings.outputHeight() == outputHeight) {
+            return optimalSettings;
+        }
 
         int[] values = new int[3];
         int result = queryOptimalSettingsNative(preset.ordinal(), outputWidth, outputHeight, values);
@@ -175,13 +182,15 @@ final class FsrNativeBridge {
             return FsrOptimalSettings.fallback(preset, outputWidth, outputHeight);
         }
 
-        return new FsrOptimalSettings(
+        optimalSettingsPreset = preset;
+        optimalSettings = new FsrOptimalSettings(
                 Math.max(1, values[0]),
                 Math.max(1, values[1]),
                 Math.max(1, outputWidth),
                 Math.max(1, outputHeight),
                 values[2] > 0 ? values[2] : preset.jitterPhaseCount()
         );
+        return optimalSettings;
     }
 
     int evaluate(FsrEvaluateParameters parameters) {
@@ -316,6 +325,7 @@ final class FsrNativeBridge {
     }
 
     void shutdown() {
+        optimalSettings = null;
         if (bridgeLoaded && initialized) {
             shutdownNative();
             initialized = false;

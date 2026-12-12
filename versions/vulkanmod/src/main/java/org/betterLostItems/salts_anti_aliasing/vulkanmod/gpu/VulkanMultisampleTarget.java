@@ -22,6 +22,9 @@ public final class VulkanMultisampleTarget implements AutoCloseable {
     public VulkanMultisampleTarget(VulkanContext context, VulkanImageResource destination,
                                    VulkanImageResource destinationDepth, int requestedSamples) {
         this.context = context;
+        if (destination.width != destinationDepth.width || destination.height != destinationDepth.height
+                || destination.samples != 1 || destinationDepth.samples != 1)
+            throw new IllegalArgumentException("MSAA requires matching single-sample resolve attachments");
         try (var stack = MemoryStack.stackPush()) {
             var properties = VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(context.device().getPhysicalDevice(), properties);
@@ -62,6 +65,7 @@ public final class VulkanMultisampleTarget implements AutoCloseable {
 
     public void destinations(VulkanImageResource color, VulkanImageResource depth) {
         if (this.color.width != color.width || this.color.height != color.height || this.color.format != color.format
+                || this.depth.width != depth.width || this.depth.height != depth.height
                 || this.depth.format != depth.format || color.samples != 1 || depth.samples != 1)
             throw new IllegalArgumentException("MSAA resolve attachments have incompatible dimensions or formats");
         resolvedColor = color; resolvedDepth = depth;

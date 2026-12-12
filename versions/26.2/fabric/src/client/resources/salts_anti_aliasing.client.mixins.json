@@ -17,6 +17,7 @@
     "MinecraftMixin",
     "PostChainAccessor",
     "PostPassAccessor",
+    "PostPassTargetInputMixin",
     "RenderTargetMixin",
     "RenderPipelineAccessor",
     "SkyRendererMixin",

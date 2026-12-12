@@ -138,15 +138,23 @@ public final class VulkanSceneFsrController {
         if(!config.mode.usesFsrFrameGeneration()) {
             destroyTarget(presentationHudlessTarget);presentationHudlessTarget=null;
             destroyTarget(presentationMotionDepthTarget);presentationMotionDepthTarget=null;
+            destroyTarget(hudlessColorTarget);
+            hudlessColorTarget = null;
         }
         nativeSharpeningSucceededThisFrame = false;
         destroyResourcesIfPending();
-        resetDisabledStateWhenRetryIsSafe(config);
         frameGenerationHudlessCapturePending = false;
         frameGenerationHudlessSource = null;
         clearFrameState();
 
-        if (!isFsrMode(config.mode)) { destroyResources(); resourcePool.clear(); retirement.inactive(()->FsrRuntime.instance().releaseRenderResources()); return; }
+        if (!isFsrMode(config.mode)) {
+            lastRecoverySignature = null;
+            destroyResources();
+            resourcePool.clear();
+            retirement.inactive(() -> FsrRuntime.instance().releaseRenderResources());
+            return;
+        }
+        resetDisabledStateWhenRetryIsSafe(config);
         retirement.active();
         if (disabledAfterFailure || !FsrRuntime.instance().isUpscalingReady()) {
             return;
@@ -172,13 +180,14 @@ public final class VulkanSceneFsrController {
                     mainTarget.width,
                     mainTarget.height
             );
-            ensureTargets(optimalSettings.renderWidth(), optimalSettings.renderHeight(), mainTarget.width, mainTarget.height);
-            clearAuxiliaryTargets();
+            ensureTargets(optimalSettings.renderWidth(), optimalSettings.renderHeight(), mainTarget.width, mainTarget.height,
+                    config.mode.usesFsrFrameGeneration());
+            opaqueSceneCaptured = false;
             this.mainTarget = mainTarget;
             this.activeMode = config.mode;
-            this.activeConfig = config.copy();
+            this.activeConfig = config;
             active = true;
-            MetricsDiagnostics.infoOnce(
+            if (MetricsDiagnostics.enabled()) MetricsDiagnostics.infoOnce(
                     "fsr-scene-setup-" + config.mode + '-' + config.fsrQualityPreset + '-'
                             + mainTarget.width + 'x' + mainTarget.height + '-'
                             + optimalSettings.renderWidth() + 'x' + optimalSettings.renderHeight(),
@@ -215,8 +224,8 @@ public final class VulkanSceneFsrController {
 
         AntiAliasingConfig frameConfig = activeConfig == null ? config : activeConfig;
         try {
-            active = false;
             ensureOpaqueSceneCaptured();
+            active = false;
             try(var gpuTiming=VulkanGpuProfiler.scope(config.mode+".decode")) { prepareLinearColorInputs(); }
             try(var gpuTiming=VulkanGpuProfiler.scope(config.mode+".motion")) { generateMotionVectors(); }
             if(frameConfig.mode.usesFsrFrameGeneration()) {
@@ -250,7 +259,10 @@ public final class VulkanSceneFsrController {
                 resolveSceneColor(sceneTarget, mainTarget);
                 org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.failure(config.mode,"FSR result "+result);
             } else {
-            try(var gpuTiming=VulkanGpuProfiler.scope(config.mode+".encode")) { VulkanFsrColorTransferRenderer.instance().encode(upscaledColorTarget, mainTarget); }
+                try (var gpuTiming = VulkanGpuProfiler.scope(config.mode + ".encode")) {
+                    VulkanFsrColorTransferRenderer.instance().encode(upscaledColorTarget, mainTarget);
+                }
+                advanceTemporalMaskHistory();
                 nativeSharpeningSucceededThisFrame = frameConfig.sharpenStrength > 0.0f;
                 org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.success(config.mode,sceneTarget.width,sceneTarget.height);
             }
@@ -389,6 +401,7 @@ public final class VulkanSceneFsrController {
     }
 
     private int evaluateFsr(AntiAliasingConfig config, FsrFrameState frameState) {
+        boolean frameGeneration = config.mode.usesFsrFrameGeneration();
         if (sceneTarget == null
                 || linearSceneTarget == null
                 || mainTarget == null
@@ -398,7 +411,7 @@ public final class VulkanSceneFsrController {
                 || reactiveMaskTarget == null
                 || transparencyMaskTarget == null
                 || upscaledColorTarget == null
-                || hudlessColorTarget == null) {
+                || (frameGeneration && (hudlessColorTarget == null || presentationHudlessTarget == null))) {
             MetricsDiagnostics.warnOnce(
                     "fsr-evaluate-targets-unavailable",
                     "fsr_scene",
@@ -433,8 +446,8 @@ public final class VulkanSceneFsrController {
         long reactiveMaskView = view(reactiveMaskTarget.getColorTextureView());
         long transparencyMaskImage = image(transparencyMaskTarget.getColorTexture());
         long transparencyMaskView = view(transparencyMaskTarget.getColorTextureView());
-        long hudlessColorImage = image((config.mode.usesFsrFrameGeneration()?presentationHudlessTarget:hudlessColorTarget).getColorTexture());
-        long hudlessColorView = view((config.mode.usesFsrFrameGeneration()?presentationHudlessTarget:hudlessColorTarget).getColorTextureView());
+        long hudlessColorImage = frameGeneration ? image(presentationHudlessTarget.getColorTexture()) : 0L;
+        long hudlessColorView = frameGeneration ? view(presentationHudlessTarget.getColorTextureView()) : 0L;
         if (inputColorImage == 0L
                 || inputColorView == 0L
                 || outputColorImage == 0L
@@ -449,8 +462,7 @@ public final class VulkanSceneFsrController {
                 || reactiveMaskView == 0L
                 || transparencyMaskImage == 0L
                 || transparencyMaskView == 0L
-                || hudlessColorImage == 0L
-                || hudlessColorView == 0L) {
+                || (frameGeneration && (hudlessColorImage == 0L || hudlessColorView == 0L))) {
             MetricsDiagnostics.warnOnce(
                     "fsr-evaluate-native-handles-unavailable",
                     "fsr_scene",
@@ -568,7 +580,9 @@ public final class VulkanSceneFsrController {
             return endResult;
         }
         vulkanCommandEncoder.execute(commandBuffer);
-        vulkanCommandEncoder.submit();
+        // execute() queues the work in order. A separate submit() also waits on older
+        // submissions. Only the frame-generation presenter needs its own submission.
+        if (parameters.frameGeneration()) vulkanCommandEncoder.submit();
         if (result != 0 && parameters.frameGeneration()) {
             FsrRuntime.instance().onFrameGenerationEvaluationFailure(result);
         }
@@ -828,11 +842,13 @@ public final class VulkanSceneFsrController {
             return;
         }
 
-        VulkanMotionVectorRenderer.fsr().render(
+        if (!VulkanMotionVectorRenderer.fsr().render(
                 sceneTarget,
                 motionVectorTarget,
                 VulkanSceneTemporalController.instance()
-        );
+        )) {
+            clearColorTarget(motionVectorTarget);
+        }
     }
 
     private void prepareLinearColorInputs() {
@@ -859,13 +875,7 @@ public final class VulkanSceneFsrController {
         }
 
         VulkanSceneTemporalController temporal = VulkanSceneTemporalController.instance();
-        boolean historyReset = !maskHistoryValid || fsrHistoryReset;
-        if (historyReset) {
-            updateTemporalMaskHistory();
-            return;
-        }
-
-        VulkanFsrTemporalMaskRenderer.instance().render(
+        boolean masksWritten = maskHistoryValid && !fsrHistoryReset && VulkanFsrTemporalMaskRenderer.instance().render(
                 linearSceneTarget,
                 linearOpaqueSceneTarget,
                 previousLinearSceneTarget,
@@ -875,25 +885,26 @@ public final class VulkanSceneFsrController {
                 transparencyMaskTarget,
                 temporal
         );
-
-        updateTemporalMaskHistory();
+        if (!masksWritten) {
+            clearColorTarget(reactiveMaskTarget);
+            clearColorTarget(transparencyMaskTarget);
+        }
     }
 
-    private void updateTemporalMaskHistory() {
-        copyColor(
-                linearSceneTarget,
-                previousLinearSceneTarget,
-                "Salt's FSR Previous Full-Color Update"
-        );
-        copyColor(
-                linearOpaqueSceneTarget,
-                previousLinearOpaqueSceneTarget,
-                "Salt's FSR Previous Opaque Update"
-        );
+    private void advanceTemporalMaskHistory() {
+        // Keep the decoded images after their consumers finish recording. Next frame decodes
+        // into the other pair, with Blaze3D ordering the attachment writes after mask reads.
+        TextureTarget previousScene = previousLinearSceneTarget;
+        previousLinearSceneTarget = linearSceneTarget;
+        linearSceneTarget = previousScene;
+
+        TextureTarget previousOpaque = previousLinearOpaqueSceneTarget;
+        previousLinearOpaqueSceneTarget = linearOpaqueSceneTarget;
+        linearOpaqueSceneTarget = previousOpaque;
         maskHistoryValid = true;
     }
 
-    private void ensureTargets(int renderWidth, int renderHeight, int outputWidth, int outputHeight) {
+    private void ensureTargets(int renderWidth, int renderHeight, int outputWidth, int outputHeight, boolean frameGeneration) {
         boolean maskHistorySizeChanged = previousLinearSceneTarget == null
                 || previousLinearOpaqueSceneTarget == null
                 || previousLinearSceneTarget.width != renderWidth
@@ -967,14 +978,10 @@ public final class VulkanSceneFsrController {
                 false,
                 GpuFormat.R8_UNORM
         );
-        hudlessColorTarget = ensureTarget(
-                hudlessColorTarget,
-                HUDLESS_COLOR_TARGET_LABEL,
-                outputWidth,
-                outputHeight,
-                false,
-                GpuFormat.RGBA8_UNORM
-        );
+        if (frameGeneration) {
+            hudlessColorTarget = ensureTarget(hudlessColorTarget, HUDLESS_COLOR_TARGET_LABEL,
+                    outputWidth, outputHeight, false, GpuFormat.RGBA8_UNORM);
+        }
         upscaledColorTarget = ensureStorageTarget(
                 upscaledColorTarget,
                 UPSCALED_COLOR_TARGET_LABEL,
@@ -997,7 +1004,7 @@ public final class VulkanSceneFsrController {
                 recordTargetDestroyed(label, target, "incompatible_depth_setting");
                 target.destroyBuffers();
             }
-            TextureTarget created = new TextureTarget(label, width, height, true, format);
+            TextureTarget created = new TextureTarget(label, width, height, useDepth, format);
             recordTargetCreated(label, created, format, useDepth, false);
             return created;
         }
@@ -1035,16 +1042,6 @@ public final class VulkanSceneFsrController {
             recordTargetResized(label, previousWidth, previousHeight, width, height);
         }
         return target;
-    }
-
-    private void clearAuxiliaryTargets() {
-        clearColorTarget(motionVectorTarget);
-        clearColorTarget(opaqueSceneTarget);
-        clearColorTarget(linearSceneTarget);
-        clearColorTarget(linearOpaqueSceneTarget);
-        clearColorTarget(reactiveMaskTarget);
-        clearColorTarget(transparencyMaskTarget);
-        opaqueSceneCaptured = false;
     }
 
     private void clearColorTarget(RenderTarget target) {
@@ -1131,16 +1128,15 @@ public final class VulkanSceneFsrController {
     }
 
     private void resetDisabledStateWhenRetryIsSafe(AntiAliasingConfig config) {
-        FsrControllerRecoverySignature signature = new FsrControllerRecoverySignature(
-                config.mode,
-                config.fsrQualityPreset.ordinal(),
-                FsrRuntime.instance().recoveryGeneration()
-        );
-        if (signature.equals(lastRecoverySignature)) {
+        int qualityPreset = config.fsrQualityPreset.ordinal();
+        long runtimeGeneration = FsrRuntime.instance().recoveryGeneration();
+        if (lastRecoverySignature != null && lastRecoverySignature.mode() == config.mode
+                && lastRecoverySignature.qualityPreset() == qualityPreset
+                && lastRecoverySignature.runtimeGeneration() == runtimeGeneration) {
             return;
         }
 
-        lastRecoverySignature = signature;
+        lastRecoverySignature = new FsrControllerRecoverySignature(config.mode, qualityPreset, runtimeGeneration);
         boolean recovering = disabledAfterFailure;
         disabledAfterFailure = false;
         lastDispatchTimeNs = 0L;
@@ -1149,9 +1145,9 @@ public final class VulkanSceneFsrController {
         maskHistoryValid = false;
         MetricsDiagnostics.info("fsr_scene", "controller_recovery_state_reset", MetricsDiagnostics.fields(
                 "wasDisabled", recovering,
-                "mode", signature.mode(),
-                "qualityPresetOrdinal", signature.qualityPreset(),
-                "runtimeRecoveryGeneration", signature.runtimeGeneration()
+                "mode", config.mode,
+                "qualityPresetOrdinal", qualityPreset,
+                "runtimeRecoveryGeneration", runtimeGeneration
         ));
     }
 

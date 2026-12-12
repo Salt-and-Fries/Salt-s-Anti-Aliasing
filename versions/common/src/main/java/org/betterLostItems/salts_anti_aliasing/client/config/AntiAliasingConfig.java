@@ -100,6 +100,8 @@ public final class AntiAliasingConfig {
         internalResolutionScale = clamp(internalResolutionScale, 0.5f, 1.0f);
         if (tuning == null) tuning = new RenderTuning();
         tuning.sanitize();
+        if (mode.usesSpatialUpscaleQualityControl() && !usesTaa() && tuning.debugView != RenderTuning.DebugView.EDGES)
+            tuning.debugView = RenderTuning.DebugView.NONE;
         if ((mode == AntiAliasingMode.DLSS_SUPER_RESOLUTION || mode.usesXessQualityControl() || mode.usesSgsr2QualityControl())
                 && tuning.debugView == RenderTuning.DebugView.REACTIVE_MASK) {
             tuning.debugView = RenderTuning.DebugView.NONE;
@@ -130,6 +132,53 @@ public final class AntiAliasingConfig {
      * @return render-scale multiplier used for the 3D scene
      */
     public float sceneRenderScale() {
+        return inputScale() * (spatialAa() == RenderTuning.SpatialAa.SSAA ? tuning.spatialSsaaScale.scaleFactor() : 1f);
+    }
+
+    /** Only spatial upscalers consume the stored pre-AA selection. */
+    public RenderTuning.SpatialAa spatialAa() {
+        return mode.usesSpatialUpscaleQualityControl() ? tuning.spatialAa : RenderTuning.SpatialAa.OFF;
+    }
+
+    public boolean usesTaa() {
+        return mode == AntiAliasingMode.TAA || spatialAa() == RenderTuning.SpatialAa.TAA;
+    }
+
+    public boolean usesHistoryBuffers() {
+        return mode.usesHistoryBuffers() || usesTaa();
+    }
+
+    public boolean usesSceneMsaa() {
+        return mode == AntiAliasingMode.MSAA || spatialAa() == RenderTuning.SpatialAa.MSAA;
+    }
+
+    public MsaaSampleLevel sceneSamples() {
+        return spatialAa() == RenderTuning.SpatialAa.MSAA ? tuning.spatialMsaaSamples : msaaSampleLevel;
+    }
+
+    public boolean sceneAlphaToCoverage() {
+        return spatialAa() == RenderTuning.SpatialAa.MSAA ? tuning.spatialAlphaToCoverage : msaaAlphaToCoverage;
+    }
+
+    /** Changes that require rechecking the scene attachments and invalidating temporal state. */
+    public boolean sceneInputsChanged(AntiAliasingConfig next) {
+        return mode != next.mode || spatialAa() != next.spatialAa()
+                || (usesSceneMsaa() && (sceneSamples() != next.sceneSamples()
+                        || sceneAlphaToCoverage() != next.sceneAlphaToCoverage()))
+                || inputScale() != next.inputScale() || sceneRenderScale() != next.sceneRenderScale();
+    }
+
+    public int inputDimension(int output) {
+        return Math.max(1, Math.round(output * inputScale()));
+    }
+
+    /** Round the upscaler's input first so switching pre-AA never changes the quality preset's dimensions. */
+    public int sceneDimension(int output) {
+        int input = inputDimension(output);
+        return spatialAa() == RenderTuning.SpatialAa.SSAA ? Math.round(input * tuning.spatialSsaaScale.scaleFactor()) : input;
+    }
+
+    public float inputScale() {
         return switch (mode) {
             case SSAA -> ssaaScaleLevel.scaleFactor();
             // Planning estimate only; the DLSS controller uses NVIDIA's actual optimal size.
@@ -155,6 +204,11 @@ public final class AntiAliasingConfig {
     }
 
     private void migrateLegacyConfig() {
+        // Restore the named filter before the old combined mode becomes Off or SMAA.
+        if (mode == AntiAliasingMode.NIS_SHARPEN || mode == AntiAliasingMode.SMAA_NIS_SHARPEN) {
+            if (tuning == null) tuning = new RenderTuning();
+            tuning.sharpener = RenderTuning.Sharpener.NIS;
+        }
         // Version 2 already migrated sharpening. Do not reinterpret a saved 25% choice as a
         // legacy default when upgrading to the richer version 3 configuration.
         if (configVersion != null && configVersion >= 2) {

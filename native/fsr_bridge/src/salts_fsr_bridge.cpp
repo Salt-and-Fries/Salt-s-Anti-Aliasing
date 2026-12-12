@@ -417,6 +417,12 @@ bool query_provider_available(uint64_t create_desc_type) {
 
 void destroy_upscale_context() {
     if (g_upscale_context != nullptr && g_ffx_destroy_context != nullptr) {
+        // FFX immediately frees its descriptors, images and pipelines. The previous
+        // frame can still reference them when changing FSR version or resolution.
+        // Only drain the queue that recorded the upscale, and only on retirement.
+        if (g_vk_queue_wait_idle != nullptr && g_vk_graphics_queue != VK_NULL_HANDLE) {
+            g_vk_queue_wait_idle(g_vk_graphics_queue);
+        }
         g_ffx_destroy_context(&g_upscale_context, nullptr);
     }
     g_upscale_context = nullptr;

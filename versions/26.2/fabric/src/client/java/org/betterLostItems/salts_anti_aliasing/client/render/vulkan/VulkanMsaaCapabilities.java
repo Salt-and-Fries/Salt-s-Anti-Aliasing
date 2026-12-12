@@ -42,14 +42,19 @@ public final class VulkanMsaaCapabilities {
             boolean useDepth,
             int requestedSamples
     ) {
+        return VulkanMsaaCompatibility.bestSupportedSampleCount(
+                sceneSampleMask(device, colorFormat, useDepth, requestedSamples), requestedSamples);
+    }
+
+    static int sceneSampleMask(VulkanDevice device, GpuFormat colorFormat, boolean useDepth, int requestedSamples) {
         synchronized (CACHE) {
             return CACHE.computeIfAbsent(device, ignored -> new HashMap<>()).computeIfAbsent(
                     new Request(colorFormat, useDepth, requestedSamples),
-                    ignored -> querySupportedSceneSamples(device, colorFormat, useDepth, requestedSamples));
+                    ignored -> querySceneSampleMask(device, colorFormat, useDepth, requestedSamples));
         }
     }
 
-    private static int querySupportedSceneSamples(
+    private static int querySceneSampleMask(
             VulkanDevice device, GpuFormat colorFormat, boolean useDepth, int requestedSamples
     ) {
         int supportedSampleMask = imageSampleMask(device, colorFormat);
@@ -72,7 +77,7 @@ public final class VulkanMsaaCapabilities {
                 "combinedSupportedSamples", describeSampleMask(supportedSampleMask),
                 "selectedSamples", selectedSamples
         );
-        return selectedSamples;
+        return supportedSampleMask;
     }
 
     private static int imageSampleMask(VulkanDevice device, GpuFormat format) {

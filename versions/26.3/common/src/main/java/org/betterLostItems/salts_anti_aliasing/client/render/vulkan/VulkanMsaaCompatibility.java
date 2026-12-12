@@ -44,6 +44,14 @@ public final class VulkanMsaaCompatibility {
         return 1;
     }
 
+    /** Every retry must be supported by both images, even when the sample mask has gaps. */
+    static int[] allocationSampleCounts(int supportedSampleMask, int requestedSamples) {
+        int best = bestSupportedSampleCount(supportedSampleMask, requestedSamples);
+        return java.util.stream.IntStream.iterate(best, samples -> samples > 1, samples -> samples >> 1)
+                .filter(samples -> (supportedSampleMask & samples) != 0)
+                .toArray();
+    }
+
     public static void validateColorResolve(
             int sourceSamples,
             int destinationSamples,

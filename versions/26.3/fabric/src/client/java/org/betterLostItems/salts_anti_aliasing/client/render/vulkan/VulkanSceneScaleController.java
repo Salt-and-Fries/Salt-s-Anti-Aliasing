@@ -45,12 +45,13 @@ public final class VulkanSceneScaleController {
 
     private final CrossFrameResourcePool resourcePool = new CrossFrameResourcePool(3);
     private boolean disabledAfterFailure;
-    private record Configuration(AntiAliasingMode mode, float scale, int width, int height) {}
+    private record Configuration(AntiAliasingMode mode, RenderTuning.SpatialAa preAa, float scale, float inputScale, int width, int height) {}
 
     private Configuration lastConfiguration;
     public void retry() { disabledAfterFailure=false; failedSceneSetupSignature=null; }
     private boolean active;
     private TextureTarget sceneTarget;
+    private final SpatialInput spatialInput = new SpatialInput();
     private RenderTarget mainTarget;
     private AntiAliasingMode activeMode = AntiAliasingMode.OFF;
     private String lastRejectedSceneSize;
@@ -67,7 +68,7 @@ public final class VulkanSceneScaleController {
      * Handles instance as part of the anti-aliasing render, configuration, or compatibility flow.
      * @return singleton controller instance
      */
-    public long allocatedTargetBytes() { return VulkanOwnedTargetMemory.bytes(sceneTarget); }
+    public long allocatedTargetBytes() { return VulkanOwnedTargetMemory.bytes(sceneTarget) + spatialInput.allocatedBytes(); }
 
     public static VulkanSceneScaleController instance() {
         return INSTANCE;
@@ -103,15 +104,16 @@ public final class VulkanSceneScaleController {
         }
         float scale = config.sceneRenderScale();
         if (lastConfiguration == null || lastConfiguration.mode() != config.mode || lastConfiguration.scale() != scale
+                || lastConfiguration.preAa() != config.spatialAa() || lastConfiguration.inputScale() != config.inputScale()
                 || lastConfiguration.width() != mainTarget.width || lastConfiguration.height() != mainTarget.height) {
             retry();
-            lastConfiguration = new Configuration(config.mode, scale, mainTarget.width, mainTarget.height);
+            lastConfiguration = new Configuration(config.mode, config.spatialAa(), scale, config.inputScale(), mainTarget.width, mainTarget.height);
         }
         if (disabledAfterFailure || failedSceneSetupSignature != null) return;
 
         try {
-            int sceneWidth = Math.max(1, Math.round(mainTarget.width * scale));
-            int sceneHeight = Math.max(1, Math.round(mainTarget.height * scale));
+            int sceneWidth = config.sceneDimension(mainTarget.width);
+            int sceneHeight = config.sceneDimension(mainTarget.height);
             int maxTextureSize = RenderSystem.getDevice().getDeviceInfo().limits().maxTextureSize();
             if (MetricsDiagnostics.enabled()) MetricsDiagnostics.infoOnce(
                     "vulkan.scene-scale.request." + config.mode + "." + mainTarget.width + "x" + mainTarget.height
@@ -136,6 +138,7 @@ public final class VulkanSceneScaleController {
             lastRejectedSceneSize = null;
             try {
                 ensureSceneTarget(sceneWidth, sceneHeight, mainTarget.hasDepth());
+                spatialInput.prepare(config, mainTarget);
             } catch (RuntimeException exception) {
                 String setupSignature = config.mode + ":" + sceneWidth + "x" + sceneHeight + ":" + mainTarget.hasDepth();
                 rejectSceneSetupUntilConfigurationChanges(setupSignature, sceneWidth, sceneHeight, exception);
@@ -175,12 +178,15 @@ public final class VulkanSceneScaleController {
                     && sceneTarget != null
                     && sceneTarget.getColorTextureView() != null) {
                 if (usesDedicatedUpscaleShader(config.mode)) {
-                    processDedicatedUpscale(Minecraft.getInstance(), sceneTarget, mainTarget, config);
+                    TextureTarget input = spatialInput.resolve(gameRenderer, config, sceneTarget, resourcePool);
+                    processDedicatedUpscale(Minecraft.getInstance(), input, mainTarget, config);
                 } else {
                     resolveSceneColor(sceneTarget, mainTarget);
                 }
             }
         } catch (RuntimeException exception) {
+            try { resolveSceneColor(sceneTarget, mainTarget); }
+            catch (RuntimeException fallback) { exception.addSuppressed(fallback); }
             disableAfterFailure("Disabling scene scaling after a resolve failure", exception);
         } finally {
             resourcePool.endFrame();
@@ -399,14 +405,6 @@ public final class VulkanSceneScaleController {
             RenderTarget mainTarget,
             AntiAliasingConfig config
     ) {
-        if (config.mode != AntiAliasingMode.SSAA && config.tuning.spatialAa != RenderTuning.SpatialAa.OFF) {
-            String preEffect = config.tuning.spatialAa == RenderTuning.SpatialAa.SMAA ? "smaa" : "fxaa";
-            PostChain pre = minecraft.getShaderManager().getPostChain(
-                    Identifier.parse(SaltsAntiAliasing.MOD_ID+":"+preEffect), Set.of(PostChain.MAIN_TARGET_ID));
-            if (pre == null) throw new IllegalStateException("Spatial pre-AA shader unavailable");
-            VulkanDynamicUniforms.updateTuning(pre,config);
-            try(var gpuTiming=VulkanGpuProfiler.scope(config.mode+".pre_"+preEffect)) { pre.process(sceneTarget,resourcePool); }
-        }
         Identifier effectId = upscaleEffectFor(config);
         if (effectId == null) {
             resolveSceneColor(sceneTarget, mainTarget);
@@ -440,7 +438,12 @@ public final class VulkanSceneScaleController {
                 "outputHeight", mainTarget.height
         );
 
-        // Upscaling itself never chooses a sharpening amount; the universal final pass owns it.
+        drawScalePass(config, postChain, sceneTarget, mainTarget, resourcePool, config.mode + ".resolve");
+        spatialInput.report(config, sceneTarget);
+    }
+
+    private static void drawScalePass(AntiAliasingConfig config, PostChain postChain, TextureTarget sceneTarget,
+                                      RenderTarget mainTarget, CrossFrameResourcePool resourcePool, String label) {
         VulkanDynamicUniforms.updateTuning(postChain, config);
 
         FrameGraphBuilder frameGraphBuilder = new FrameGraphBuilder();
@@ -448,8 +451,74 @@ public final class VulkanSceneScaleController {
         ResourceHandle<RenderTarget> sceneHandle = frameGraphBuilder.importExternal("salts_upscale_scene", sceneTarget);
         SceneScaleTargetBundle targetBundle = new SceneScaleTargetBundle(mainHandle, sceneHandle);
         postChain.addToFrame(frameGraphBuilder, mainTarget.width, mainTarget.height, targetBundle);
-            try(var gpuTiming=VulkanGpuProfiler.scope(config.mode+".resolve")) { frameGraphBuilder.execute(resourcePool); }
-        RenderingHealth.success(config.mode,sceneTarget.width,sceneTarget.height);
+        try (var timing = VulkanGpuProfiler.scope(label)) { frameGraphBuilder.execute(resourcePool); }
+    }
+
+    /** Shared input stage for FSR1, NIS and SGSR 1. Only SSAA needs a separate single-sample output. */
+    static final class SpatialInput {
+        private TextureTarget downsampled;
+        private String failure;
+
+        long allocatedBytes() { return VulkanOwnedTargetMemory.bytes(downsampled); }
+
+        void clear() {
+            if (downsampled != null) downsampled.destroyBuffers();
+            downsampled = null;
+        }
+
+        void prepare(AntiAliasingConfig config, RenderTarget output) {
+            if (config.spatialAa() != RenderTuning.SpatialAa.SSAA) {
+                clear();
+                return;
+            }
+            int width = config.inputDimension(output.width), height = config.inputDimension(output.height);
+            if (downsampled == null)
+                downsampled = new TextureTarget("Salt's SSAA Upscaler Input", width, height, GpuFormat.RGBA8_UNORM, null);
+            else if (downsampled.width != width || downsampled.height != height)
+                downsampled.resize(width, height);
+        }
+
+        TextureTarget resolve(GameRenderer renderer, AntiAliasingConfig config, TextureTarget scene,
+                              CrossFrameResourcePool pool) {
+            failure = null;
+            switch (config.spatialAa()) {
+                case OFF -> {}
+                case MSAA -> {
+                    // The hardware resolve runs at the end of the world pass, before redirection ends.
+                    if (VulkanSceneMsaaController.instance().resolvedSamples() <= 1)
+                        failure = "World MSAA unavailable, upscaling without AA";
+                }
+                case TAA -> {
+                    var temporal = VulkanSceneTemporalController.instance();
+                    if (temporal.hasValidFrameMatrices()) temporal.apply(renderer, pool, scene);
+                    else {
+                        temporal.resetForInactiveMode();
+                        failure = "No valid TAA camera, upscaling without AA";
+                    }
+                }
+                case SSAA -> {
+                    PostChain resolve = Minecraft.getInstance().getShaderManager()
+                            .getPostChain(SSAA_RESOLVE_EFFECT, EXTERNAL_SCALE_TARGETS);
+                    if (resolve == null) throw new IllegalStateException("SSAA pre-AA shader unavailable");
+                    drawScalePass(config, resolve, scene, downsampled, pool, config.mode + ".pre_ssaa");
+                    return downsampled;
+                }
+                case FXAA, SMAA -> {
+                    String effect = config.spatialAa() == RenderTuning.SpatialAa.SMAA ? "smaa" : "fxaa";
+                    PostChain pre = Minecraft.getInstance().getShaderManager().getPostChain(
+                            Identifier.parse(SaltsAntiAliasing.MOD_ID + ":" + effect), Set.of(PostChain.MAIN_TARGET_ID));
+                    if (pre == null) throw new IllegalStateException("Spatial pre-AA shader unavailable");
+                    VulkanDynamicUniforms.updateTuning(pre, config);
+                    try (var timing = VulkanGpuProfiler.scope(config.mode + ".pre_" + effect)) { pre.process(scene, pool); }
+                }
+            }
+            return scene;
+        }
+
+        void report(AntiAliasingConfig config, TextureTarget input) {
+            if (failure == null) RenderingHealth.success(config.mode, input.width, input.height);
+            else RenderingHealth.failure(config.mode, failure);
+        }
     }
 
     /**
@@ -536,6 +605,7 @@ public final class VulkanSceneScaleController {
      * Coordinates destroy resources within the anti-aliasing render, configuration, or compatibility flow.
      */
     private void destroyResources() {
+        spatialInput.clear();
         if (sceneTarget != null) {
             MetricsDiagnostics.info(
                     "vulkan.scene_scale",

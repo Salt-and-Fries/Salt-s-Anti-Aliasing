@@ -43,12 +43,16 @@ public final class RenderPipelinePlanner {
                 false));
 
         String currentColor = "scene_color";
+        boolean spatial = config.mode.usesSpatialUpscaleQualityControl();
+        AntiAliasingMode aa = spatial ? config.spatialAa().method() : config.mode;
+        RenderTargetSizing aaSizing = spatial ? RenderTargetSizing.INTERNAL : RenderTargetSizing.OUTPUT;
+        float aaScale = spatial ? config.inputScale() : 1.0f;
 
-        if (config.mode.usesHistoryBuffers()) {
+        if (config.usesHistoryBuffers()) {
             // Temporal modes need persistent history that survives between frames.
             targets.put("history_color", target("history_color", RenderTargetType.HISTORY_COLOR, TextureFormat.RGBA16F,
                     RenderTargetSizing.INTERNAL, sceneScale, true));
-            if (config.mode == AntiAliasingMode.TAA) {
+            if (config.usesTaa()) {
                 currentColor = addPass(
                         passes,
                         targets,
@@ -65,8 +69,8 @@ public final class RenderPipelinePlanner {
             }
         }
 
-        if (config.mode == AntiAliasingMode.SSAA) {
-            // SSAA resolves a high-resolution scene back to the native output.
+        if (aa == AntiAliasingMode.SSAA) {
+            // Pre-SSAA resolves to the selected input size, standalone SSAA to the display.
             currentColor = addPass(
                     passes,
                     targets,
@@ -76,8 +80,8 @@ public final class RenderPipelinePlanner {
                     "ssaa_resolved_color",
                     RenderTargetType.INTERMEDIATE_COLOR,
                     TextureFormat.RGBA16F,
-                    RenderTargetSizing.OUTPUT,
-                    1.0f,
+                    aaSizing,
+                    aaScale,
                     false
             );
         } else if (config.usesInternalResolutionPath() && !config.mode.usesDedicatedUpscalePass()) {
@@ -90,16 +94,14 @@ public final class RenderPipelinePlanner {
                     "upscaled_scene",
                     RenderTargetType.INTERMEDIATE_COLOR,
                     TextureFormat.RGBA16F,
-                    RenderTargetSizing.OUTPUT,
-                    1.0f,
+                    aaSizing,
+                    aaScale,
                     false
             );
         }
 
         // Each case below describes the logical effect chain. The backend decides how to execute it.
-        switch (config.mode) {
-            case OFF, NIS_SHARPEN -> {
-            }
+        switch (aa) {
             case FXAA -> currentColor = addPass(
                     passes,
                     targets,
@@ -109,23 +111,19 @@ public final class RenderPipelinePlanner {
                     "fxaa_color",
                     RenderTargetType.INTERMEDIATE_COLOR,
                     TextureFormat.RGBA16F,
-                    RenderTargetSizing.OUTPUT,
-                    1.0f,
+                    aaSizing,
+                    aaScale,
                     false
             );
-            case SSAA -> {
-            }
-            case MSAA -> passes.add(new RenderPassSpec(
-                    "msaa_scene_resolve",
-                    EnumSet.of(RenderCapability.MULTISAMPLE_AA),
-                    List.of(currentColor, "scene_depth"),
-                    List.of()
-            ));
+            case MSAA -> currentColor = addPass(passes, targets, "msaa_scene_resolve",
+                    EnumSet.of(RenderCapability.MULTISAMPLE_AA), List.of(currentColor, "scene_depth"),
+                    "msaa_resolved_color", RenderTargetType.INTERMEDIATE_COLOR, TextureFormat.RGBA16F,
+                    aaSizing, aaScale, false);
             case SMAA, SMAA_NIS_SHARPEN -> {
                 targets.put("smaa_edges", target("smaa_edges", RenderTargetType.AUXILIARY, TextureFormat.RG8,
-                        RenderTargetSizing.OUTPUT, 1.0f, false));
+                        aaSizing, aaScale, false));
                 targets.put("smaa_weights", target("smaa_weights", RenderTargetType.AUXILIARY, TextureFormat.RGBA8,
-                        RenderTargetSizing.OUTPUT, 1.0f, false));
+                        aaSizing, aaScale, false));
                 passes.add(new RenderPassSpec(
                         "smaa_edge_detect",
                         EnumSet.of(RenderCapability.POST_PROCESSING),
@@ -147,17 +145,21 @@ public final class RenderPipelinePlanner {
                         "smaa_color",
                         RenderTargetType.INTERMEDIATE_COLOR,
                         TextureFormat.RGBA16F,
-                        RenderTargetSizing.OUTPUT,
-                        1.0f,
+                        aaSizing,
+                        aaScale,
                         false
                 );
             }
+            default -> {}
+        }
+
+        switch (config.mode) {
             case NIS_UPSCALE -> currentColor = addPass(
                     passes,
                     targets,
                     "nis_upscale",
                     EnumSet.of(RenderCapability.INTERNAL_RESOLUTION, RenderCapability.SPATIAL_UPSCALING),
-                    List.of("scene_color"),
+                    List.of(currentColor),
                     "nis_upscaled_color",
                     RenderTargetType.INTERMEDIATE_COLOR,
                     TextureFormat.RGBA16F,
@@ -189,7 +191,7 @@ public final class RenderPipelinePlanner {
             }
             case SGSR1_UPSCALE -> currentColor = addPass(passes, targets, "sgsr1_upscale",
                     EnumSet.of(RenderCapability.INTERNAL_RESOLUTION, RenderCapability.SPATIAL_UPSCALING),
-                    List.of("scene_color"), "sgsr1_color", RenderTargetType.INTERMEDIATE_COLOR, TextureFormat.RGBA16F,
+                    List.of(currentColor), "sgsr1_color", RenderTargetType.INTERMEDIATE_COLOR, TextureFormat.RGBA16F,
                     RenderTargetSizing.OUTPUT, 1.0f, false);
             case SGSR2_SUPER_RESOLUTION -> {
                 targets.put("history_color",target("history_color",RenderTargetType.HISTORY_COLOR,TextureFormat.RGBA16F,
@@ -271,7 +273,7 @@ public final class RenderPipelinePlanner {
                     targets,
                     "fsr1_easu",
                     EnumSet.of(RenderCapability.INTERNAL_RESOLUTION, RenderCapability.SPATIAL_UPSCALING),
-                    List.of("scene_color"),
+                    List.of(currentColor),
                     "fsr1_upscaled_color",
                     RenderTargetType.INTERMEDIATE_COLOR,
                     TextureFormat.RGBA16F,
@@ -279,8 +281,7 @@ public final class RenderPipelinePlanner {
                     1.0f,
                     false
             );
-            case TAA -> {
-            }
+            default -> {}
         }
 
         if (config.sharpenStrength > 0.0f && !config.mode.usesNativeFsrSharpening()) {

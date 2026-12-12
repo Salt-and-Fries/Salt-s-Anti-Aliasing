@@ -19,9 +19,11 @@ final class HeadlessVulkan implements AutoCloseable {
     long pool, allocator;
     VulkanContext context;
 
-    HeadlessVulkan() {
+    HeadlessVulkan() { this(false); }
+
+    HeadlessVulkan(boolean testMsaa) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            var app = VkApplicationInfo.calloc(stack).sType$Default().apiVersion(VK_API_VERSION_1_1)
+            var app = VkApplicationInfo.calloc(stack).sType$Default().apiVersion(testMsaa ? VK12.VK_API_VERSION_1_2 : VK_API_VERSION_1_1)
                     .pApplicationName(stack.UTF8("Salt's Anti Aliasing GPU validation"));
             var instanceInfo = VkInstanceCreateInfo.calloc(stack).sType$Default().pApplicationInfo(app);
             PointerBuffer pointer = stack.mallocPointer(1);
@@ -42,6 +44,16 @@ final class HeadlessVulkan implements AutoCloseable {
             var queues = VkDeviceQueueCreateInfo.calloc(1, stack).sType$Default().queueFamilyIndex(family)
                     .pQueuePriorities(stack.floats(1));
             var deviceInfo = VkDeviceCreateInfo.calloc(stack).sType$Default().pQueueCreateInfos(queues);
+            if (testMsaa) {
+                var rendering = VkPhysicalDeviceDynamicRenderingFeaturesKHR.calloc(stack).sType$Default();
+                var features = VkPhysicalDeviceFeatures2.calloc(stack).sType$Default().pNext(rendering);
+                VK11.vkGetPhysicalDeviceFeatures2(physical, features);
+                org.junit.jupiter.api.Assumptions.assumeTrue(rendering.dynamicRendering() && features.features().sampleRateShading(),
+                        "The coverage pattern test requires dynamic rendering and sample-rate shading");
+                deviceInfo.pNext(rendering)
+                        .ppEnabledExtensionNames(stack.pointers(stack.UTF8(KHRDynamicRendering.VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)))
+                        .pEnabledFeatures(VkPhysicalDeviceFeatures.calloc(stack).sampleRateShading(true));
+            }
             VulkanContext.check(vkCreateDevice(physical, deviceInfo, null, pointer), "Create test device");
             device = new VkDevice(pointer.get(0), physical, deviceInfo);
             vkGetDeviceQueue(device, family, 0, pointer); queue = new VkQueue(pointer.get(0), device);
