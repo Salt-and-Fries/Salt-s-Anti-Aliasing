@@ -1,0 +1,20 @@
+name: Remote validation
+on:
+  pull_request:
+  push:
+    branches: ['main']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: remote-validate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    name: Hosted CI
+    uses: Salt-and-Fries/shared-ci/.github/workflows/validate.yml@aadfdce2a48cf920270fbfa8d3c1b270420ce341
+    with:
+      java: '25'
+      gradle: 'wrapper'
+  gpu:
+    uses: Salt-and-Fries/shared-ci/.github/workflows/gpu.yml@aadfdce2a48cf920270fbfa8d3c1b270420ce341
