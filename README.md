@@ -1,5 +1,7 @@
 # Salt's Anti Aliasing
 
+Find setup instructions and compare anti-aliasing methods in the [Salt's Anti-Aliasing Wiki](https://saltandfries.com/wiki/minecraft-mods/salts-anti-aliasing/).
+
 Salt's Anti Aliasing is a client-side Fabric mod that adds anti-aliasing, sharpening, and spatial upscaling controls to Minecraft.
 
 The **main** branch uses Prism to build Fabric jars for Minecraft releases supported by VulkanMod and for the built-in Vulkan renderer. All 25 main jars passed packaged GPU qualification on the tested Windows/RTX 3060 Ti configuration. See the [validation results](docs/vulkanmod-port-progress.md) and [exact artifact report](docs/fabric-validation-report.json).
