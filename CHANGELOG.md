@@ -4,9 +4,15 @@
 
 ### NeoForge
 
-- Added [NeoForge builds for Minecraft 26.2, 26.3 and 26.4](docs/neoforge-compatibility.md). Choose the built-in Vulkan renderer and restart Minecraft. Earlier supported versions require Fabric and VulkanMod.
+- Added [NeoForge builds for Minecraft 26.2, 26.3, 26.4 and 26.4.1](docs/neoforge-compatibility.md). Choose the built-in Vulkan renderer and restart Minecraft. Earlier supported versions require Fabric and VulkanMod.
 - Shared the anti-aliasing settings, upscaling presets, shaders, diagnostics and native integrations with Fabric. Open settings from the Mods screen or assign the cycle key under Controls.
 - Fixed the startup window handoff to Vulkan on 26.2 and stale Vulkan descriptors when Iris 1.12.3 reloads a shader pack on 26.3.
+
+### Minecraft 26.4.1
+
+- Added separate Fabric and NeoForge jars for 26.4.1 under mod version 1.4. Existing 26.4 jars remain separate.
+- Added the Iris 1.12.5 integration for Fabric 26.4.1 with Sodium 0.9.4.
+- Expanded GitHub Actions tests and added downloadable jar pairs for the built-in Vulkan targets.
 
 ### Minecraft 26.4
 

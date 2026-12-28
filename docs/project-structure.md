@@ -1,8 +1,8 @@
 # Project Structure
 
-The `main` branch uses the Prism project layout. Minecraft **26.2 Fabric**, **26.3 Fabric** and **26.4 Fabric**
+The `main` branch uses the Prism project layout. Minecraft **26.2 Fabric**, **26.3 Fabric**, **26.4 Fabric** and **26.4.1 Fabric**
 use Minecraft's built-in Vulkan renderer. [NeoForge](neoforge-compatibility.md)
-supports these same three versions. Another 23 Fabric targets use pinned
+supports these same four versions. Another 23 Fabric targets use pinned
 official VulkanMod releases. Their 15 typed adapter families share a Java 17 GPU
 backend. See [current packaged validation](vulkanmod-port-progress.md) before
 treating a new target as qualified.
@@ -33,7 +33,8 @@ versions/
     adapters/shared_object_backend/ Shared ownership hooks for newer native backends
     compatibility/               Official target list and exact dependency hashes
   <older version>/fabric/src/main/ Per-release mod metadata and mixin registration
-  renderpearl/src/               Runtime, shaders, tests and mixins shared by 26.3 and 26.4
+  renderpearl/src/               Runtime, shaders, tests and mixins shared by 26.3 through 26.4.1
+  26.4.1/                        Patch-specific manifests and pack metadata
   26.2/, 26.3/ and 26.4/
     common/src/main/
       java/                      Version-specific renderer policies
@@ -50,7 +51,7 @@ tools/                           Native gates, pinned SGSR importer and benchmar
 Java packages and runtime resource paths are preserved. Prism compiles the shared
 and version-common sources into the Fabric jar. The client runtime stays in Loom's
 client source set, including code that calls Fabric-backed configuration, metrics,
-or optional-mod detection. The 26.2 adapters use Blaze3D and GLFW. Versions 26.3 and 26.4 use
+or optional-mod detection. The 26.2 adapters use Blaze3D and GLFW. Versions 26.3 through 26.4.1 use
 RenderPearl and SDL. Older targets use VulkanMod-specific adapters. The NeoForge build reuses
 the built-in renderer sources and supplies its own loader services, client
 entry point, key bindings and HUD hooks. See [the 1.4 changelog](../CHANGELOG.md#14) for changes to AA selection and reporting.
@@ -59,7 +60,9 @@ The root Gradle projects are `:common`, `:vulkanmod`, and per-release
 `:<minecraft>:common` / `:<minecraft>:fabric` projects. Each version-common
 project uses NeoForm's vanilla Minecraft development artifacts. The Fabric jars
 remain independent of NeoForge. Both builds read `built_in_vulkan_targets` from
-`gradle.properties`.
+`gradle.properties`. The `adapter_26_4_1=26.4` setting reuses the 26.4 source,
+tests and mixins on both loaders. Each patch gets its own game dependency, pack
+metadata, release jar and exact Minecraft constraint.
 
 ## Commands
 
@@ -70,7 +73,7 @@ added there, the normal Prism classpath applies. Fabric still compiles and tests
 with the actual game dependencies.
 
 Run Gradle on **JDK 25 or newer**. The wrapper pins Gradle 9.9.4 and the settings
-pin Prism 0.7.1. The full 26-target build reserves up to 6 GiB for Gradle and limits workers to two for source remapping. For example, in PowerShell with a local JDK 25 installation:
+pin Prism 0.7.1. The full 27-target build reserves up to 6 GiB for Gradle and limits workers to two for source remapping. For example, in PowerShell with a local JDK 25 installation:
 
 ```powershell
 $env:JAVA_HOME = 'C:/Program Files/Java/jdk-25.0.3'
@@ -80,6 +83,7 @@ $env:JAVA_HOME = 'C:/Program Files/Java/jdk-25.0.3'
 .\gradlew.bat :26.2:fabric:runClient
 .\gradlew.bat :26.4:fabric:build
 .\gradlew.bat :26.4:fabric:test
+.\gradlew.bat :26.4.1:fabric:check
 .\gradlew.bat :26.4:fabric:verifyPublicJar
 .\gradlew.bat :26.4:fabric:runClient
 .\gradlew.bat :26.4:fabric:runDatagen
@@ -90,7 +94,7 @@ $env:JAVA_HOME = 'C:/Program Files/Java/jdk-25.0.3'
 
 The short `runClient` and `runDatagen` commands select 26.4. Use a fully qualified
 task path for other versions. Root `check` runs shared/modern tests and verifies
-all 26 public jars. The root `build` collects exactly those main jars into
+all 27 public jars. The root `build` collects exactly those main jars into
 `build/libs/`, named `salts-anti-aliasing-mc<version>-1.4.jar`. It selects `remapJar`
 for older mapped versions and `jar` for 26.x. Sources, development and validation
 jars stay outside the release collection; stale files in that output are removed.

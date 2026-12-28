@@ -1,8 +1,8 @@
 # Fabric compatibility and installation
 
-All 25 main jars passed packaged GPU qualification on Windows 11 / RTX 3060 Ti, including 29 runtime profiles with zero Vulkan validation errors. See [validation coverage and limits](vulkanmod-port-progress.md) and the [exact artifact report](fabric-validation-report.json).
+The 25 jars in the earlier validation report passed packaged GPU qualification on Windows 11 / RTX 3060 Ti, including 29 runtime profiles with zero Vulkan validation errors. See [validation coverage and limits](vulkanmod-port-progress.md) and the [exact artifact report](fabric-validation-report.json).
 
-Choose the Salt's Anti Aliasing jar matching your exact Minecraft release. Install Fabric Loader 0.19.5 or newer, the matching Fabric API, and the linked VulkanMod build for the older targets below. Mod Menu is optional. Java requirements apply to the game launcher; building the project uses JDK 25.
+Choose the Salt's Anti Aliasing jar matching your exact Minecraft release. Install Fabric Loader 0.20.1 or newer on 26.4 and 26.4.1 (0.19.5 or newer for earlier versions), the matching Fabric API, and the linked VulkanMod build for the older targets below. Mod Menu is optional. Java requirements apply to the game launcher; building the project uses JDK 25.
 
 | Minecraft | Tested VulkanMod build | Fabric API pin | Java |
 | --- | --- | --- | --- |
@@ -30,9 +30,16 @@ Choose the Salt's Anti Aliasing jar matching your exact Minecraft release. Insta
 | 26.1.1 | [0.6.8+26.1.2](https://modrinth.com/mod/vulkanmod/version/CEmnv55N) | 0.155.3+26.1.2 | 25 |
 | 26.1.2 | [0.6.8+26.1.2](https://modrinth.com/mod/vulkanmod/version/CEmnv55N) | 0.155.3+26.1.2 | 25 |
 
+| Minecraft | Renderer | Fabric API pin | Java |
+| --- | --- | --- | --- |
+| 26.2 | Built-in Vulkan | 0.161.0+26.2 | 25 |
+| 26.3 | Built-in Vulkan | 0.162.0+26.3 | 25 |
+| 26.4 | Built-in Vulkan | 0.169.4+26.4 | 25 |
+| 26.4.1 | Built-in Vulkan | 0.170.1+26.4.1 | 25 |
+
 Fabric API 0.155.3+26.1.2 advertises `~26.1-` compatibility and is pinned consistently for all three 26.1 releases.
 
-Minecraft 26.2 and 26.3 use the built-in Vulkan renderer with their matching Fabric API and Java 25. Their jars preserve the existing optional Sodium integration. Use the Vulkan graphics backend when launching those releases.
+Minecraft 26.2 through 26.4.1 use the built-in Vulkan renderer with their matching Fabric API and Java 25. Their jars preserve the existing optional Sodium integration. Use the Vulkan graphics backend when launching those releases.
 
 Fabric API is constrained to 0.76.x for 1.18.2 and 0.75.x for 1.19.3 because later shader-registration hooks conflict with those native releases. VulkanMod does not advertise 1.21.6–1.21.8, so this branch does not provide those targets. The exact tested dependency hashes and source URLs are recorded in [the machine-readable matrix](../versions/vulkanmod/compatibility/build-targets.json) and inside each older jar.
 
@@ -45,4 +52,4 @@ set the pack's **Glare shaders** option to **Off**. This disables the bloom arou
 sun and moon. The black world also occurred with Salt's removed. With glare disabled,
 the sky rendered at noon, night and midnight with AA Off and at 125% and 200% SSAA.
 
-Build all targets with `.\gradlew.bat build`. Per-target jars are under `versions/<minecraft>/fabric/build/libs/`; the root collection contains the 25 verified main jars in `build/libs/`. Validation mods, development jars, sources jars, and NVIDIA runtime DLLs are excluded from that release set.
+Build all targets with `.\gradlew.bat build`. Per-target jars are under `versions/<minecraft>/fabric/build/libs/`; the root collection contains the 27 main jars in `build/libs/`. Validation mods, development jars, sources jars, and NVIDIA runtime DLLs are excluded from that release set.

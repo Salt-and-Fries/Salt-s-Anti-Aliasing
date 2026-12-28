@@ -4,22 +4,32 @@ Find setup instructions and compare anti-aliasing methods in the [Salt's Anti-Al
 
 Salt's Anti Aliasing is a client-side Minecraft mod for Fabric and NeoForge with anti-aliasing, sharpening, spatial and temporal upscaling, and FSR 3 frame generation.
 
-**Version 1.4** adds Minecraft **26.4** support. Install one jar for your exact Minecraft version and loader.
+**Version 1.4** adds Minecraft **26.4 and 26.4.1** support. Install one jar for your exact Minecraft version and loader.
 
-**[NeoForge](docs/neoforge-compatibility.md)** supports Minecraft **26.2, 26.3 and 26.4** with Java 25. Select Minecraft's built-in Vulkan renderer and restart. For older supported versions, use Fabric with VulkanMod.
+**[NeoForge](docs/neoforge-compatibility.md)** supports Minecraft **26.2, 26.3, 26.4 and 26.4.1** with Java 25. Select Minecraft's built-in Vulkan renderer and restart. For older supported versions, use Fabric with VulkanMod.
 
-**Fabric** users on 26.4 should use the matching Fabric jar with Java 25, Fabric Loader 0.20.1 or newer and Fabric API for 26.4. Select Vulkan and restart Minecraft. See the [changelog](CHANGELOG.md#14) and [26.4 validation results](docs/fabric-26.4-implementation-validation.md).
+**Fabric** users on 26.4 and 26.4.1 should use the matching Fabric jar with Java 25, Fabric Loader 0.20.1 or newer and Fabric API for their exact release. Select Vulkan and restart Minecraft. See the [changelog](CHANGELOG.md#14) and [26.4 validation results](docs/fabric-26.4-implementation-validation.md).
 
 The **main** branch uses Prism to build Fabric jars for Minecraft releases supported by VulkanMod and for the built-in Vulkan renderer. The [changelog](CHANGELOG.md#14) covers the fixes leading up to 1.4. The [earlier validation results](docs/vulkanmod-port-progress.md) and [1.1 artifact report](docs/fabric-validation-report.json) describe historical builds.
 
 ```text
 VulkanMod targets: 1.18.2; 1.19.2–1.19.4; 1.20–1.20.6;
                   1.21–1.21.5; 1.21.9–1.21.11; 26.1–26.1.2
-Built-in Vulkan targets: 26.2, 26.3 and 26.4
-Fabric Loader >= 0.20.1 for 26.4, >= 0.19.5 for earlier builds
+Built-in Vulkan targets: 26.2, 26.3, 26.4 and 26.4.1
+Fabric Loader >= 0.20.1 for 26.4 and 26.4.1, >= 0.19.5 for earlier builds
 Fabric API matching each Minecraft version
 Java 17 for 1.18.2–1.20.4; Java 21 for 1.20.5–1.21.11; Java 25 for 26.x
 ```
+
+## Run tests on GitHub
+
+Open [Actions → Remote validation](https://github.com/Salt-and-Fries/Salt-s-Anti-Aliasing/actions/workflows/remote.yml), choose **Run workflow**, select the branch and run it. Pull requests and pushes to `main` also trigger this workflow.
+
+- **Fabric + NeoForge** runs JUnit on each loader, compiles Fabric client tests, checks jar metadata, mixins and native payloads, and compares shaders and assets across loaders.
+- **VulkanMod tests and jars** runs the shared backend tests with Mesa software Vulkan and checks the 23 older Fabric jars.
+- The job summaries show the tested revision and counts. Download the paired jars from the run's **Artifacts** section, for example `jars-mc26.4.1`. Reports and jars expire after five days.
+
+The hosted checks do not start Minecraft or run the Windows SDKs. The separate client workflows exercise in-game scenarios and need hardware and drivers that support the requested features.
 
 ## Project Layout
 
@@ -38,11 +48,12 @@ versions/
   <older version>/fabric/  Per-version metadata, mixin registration, and public jar
   26.2/                    Built-in Vulkan / Blaze3D / GLFW adapters and shaders
   modern/                  Shared built-in Vulkan logic, UI and validation
-  renderpearl/src/         Shared 26.3 and 26.4 shaders, runtime, mixins and tests
+  renderpearl/src/         Shared 26.3 through 26.4.1 shaders, runtime, mixins and tests
   26.3/ and 26.4/          Per-release Fabric metadata and renderer adapters
+  26.4.1/                  Patch metadata, reuses the 26.4 renderer and tests
 ```
 
-The Fabric version matrix lives in `settings.gradle.kts`. Both loaders use `built_in_vulkan_targets` in `gradle.properties` for the built-in renderer. The root `build.gradle.kts` configures Prism metadata and dependencies. Fabric builds use `gradle/fabric.gradle` for built-in Vulkan and `gradle/fabric-vulkanmod.gradle` for older targets. NeoForge builds use `loaders/build.gradle`. Minecraft 26.2, 26.3 and 26.4 require no VulkanMod. Earlier Fabric jars require the exact VulkanMod release pinned in their metadata and [compatibility matrix](versions/vulkanmod/compatibility/build-targets.json). VulkanMod does not advertise 1.21.6–1.21.8. See [project structure and build commands](docs/project-structure.md) and [26.2 implementation and validation](docs/fabric-26.2-implementation-validation.md).
+The Fabric version matrix lives in `settings.gradle.kts`. Both loaders use `built_in_vulkan_targets` in `gradle.properties` for the built-in renderer. The root `build.gradle.kts` configures Prism metadata and dependencies. Fabric builds use `gradle/fabric.gradle` for built-in Vulkan and `gradle/fabric-vulkanmod.gradle` for older targets. NeoForge builds use `loaders/build.gradle`. Minecraft 26.2, 26.3, 26.4 and 26.4.1 require no VulkanMod. Earlier Fabric jars require the exact VulkanMod release pinned in their metadata and [compatibility matrix](versions/vulkanmod/compatibility/build-targets.json). VulkanMod does not advertise 1.21.6–1.21.8. See [project structure and build commands](docs/project-structure.md) and [26.2 implementation and validation](docs/fabric-26.2-implementation-validation.md).
 
 The [Fabric installation table](docs/fabric-compatibility.md) lists the matching native mod, Fabric API, and Java version for each release.
 
@@ -105,7 +116,7 @@ FSR1 Upscale
 TAA
 ```
 
-Sharpening is an independent 0–100% control available with every mode, including Off, and defaults to 0%. Each world frame resolves the saved request against the current Vulkan capabilities. Diagnostics show the delivered mode and any fallback. Older jars use their pinned VulkanMod backend. Minecraft 26.2, 26.3 and 26.4 use the built-in Vulkan backend. Non-Vulkan modern sessions keep saved settings but block rendering and mode cycling until Minecraft is restarted on Vulkan.
+Sharpening is an independent 0–100% control available with every mode, including Off, and defaults to 0%. Each world frame resolves the saved request against the current Vulkan capabilities. Diagnostics show the delivered mode and any fallback. Older jars use their pinned VulkanMod backend. Minecraft 26.2, 26.3, 26.4 and 26.4.1 use the built-in Vulkan backend. Non-Vulkan modern sessions keep saved settings but block rendering and mode cycling until Minecraft is restarted on Vulkan.
 
 SGSR 1 and SGSR 2 use Qualcomm's BSD-licensed portable shaders and need no separate vendor runtime. SGSR 1 is spatial, with optional pre-AA and directional edges; SGSR 2 uses the official two-pass fragment temporal path. Both offer independent Native, Quality, Balanced and Performance settings. They run on RTX 3060 Ti; Snapdragon/Adreno qualification is pending external testing. See [SGSR setup](docs/sgsr-setup.md), [tester instructions](docs/sgsr-testing.md) and [validation results](docs/sgsr-validation.md).
 
@@ -115,8 +126,9 @@ SSAA percentages are per axis. The 200% option renders at twice the output width
 
 The optional **Cycle AA Mode** key binding is unbound by default so it cannot collide with shader-pack shortcuts (including Iris's `O` binding). It can be assigned under Minecraft's Controls screen; existing custom bindings remain intact. Existing installations that already saved the old `O` default should clear or reassign it once in Controls.
 
-## Sodium and Iris on Fabric 26.3 and 26.4
+## Sodium and Iris on Fabric 26.3 through 26.4.1
 
+For Minecraft 26.4.1, use **Sodium 0.9.4+mc26.4** and optionally **Iris 1.12.5+mc26.4.1**.
 For Minecraft 26.4, use **Sodium 0.9.4+mc26.4** and optionally **Iris 1.12.4+mc26.4**.
 The 26.3 adapter supports **Sodium 0.9.2+mc26.3**, **0.9.3-beta.1+mc26.3**, and
 **0.9.3+mc26.3** on Minecraft's **Vulkan** backend. Sodium's terrain batching, compressed vertices and
@@ -142,7 +154,7 @@ supported RTX GPU and user-supplied runtime, and FSR3 frame generation needs the
 required Vulkan features and separate queues. An unavailable FG capability falls
 back to FSR3 upscaling through the existing mode-capability policy.
 
-With Iris 1.12.3 on 26.3 or Iris 1.12.4 on 26.4, an active Salt's AA mode turns off recognized
+With a supported Iris version, an active Salt's AA mode turns off recognized
 shader-pack AA controls and grays them out in Iris. Turning Salt's AA off restores the
 pack's saved settings. The integration recognizes common boolean AA switches, selectors
 with explicit Off values, and the AA controls used by Complementary and MakeUp Ultra Fast.
@@ -308,7 +320,7 @@ salts.dlss.logPath
 
 The native bridge project lives in `native/dlss_bridge`. The normal Gradle build packages the prebuilt bridge from `native/redist/dlss/windows-x86_64`; rebuilding it requires a local NVIDIA Streamline SDK.
 
-Fabric 26.3 and 26.4 require bridge ABI 2; rebuild older bridge DLLs. Configure the runtime before starting Minecraft, because Streamline's required Vulkan extensions and features must be enabled when the device is created. Changing runtime paths during a session requires a restart.
+Fabric 26.3 through 26.4.1 require bridge ABI 2; rebuild older bridge DLLs. Configure the runtime before starting Minecraft, because Streamline's required Vulkan extensions and features must be enabled when the device is created. Changing runtime paths during a session requires a restart.
 
 ## AMD FSR2/FSR3
 
@@ -350,15 +362,15 @@ This keeps version-porting work contained. Other jar branches can provide a faca
 .\gradlew.bat build
 ```
 
-Run Gradle with Java 25 or newer. The root build verifies and collects all 26
+Run Gradle with Java 25 or newer. The root build verifies and collects all 27
 main Fabric jars as `build/libs/salts-anti-aliasing-mc<version>-1.4.jar`.
 Each target also produces its jar under `versions/<version>/fabric/build/libs/`.
 
 After building Fabric, run `python tools/build_loaders.py --reuse-fabric` to build
-and verify NeoForge 26.2, 26.3 and 26.4. The [NeoForge jars](docs/neoforge-compatibility.md)
+and verify NeoForge 26.2, 26.3, 26.4 and 26.4.1. The [NeoForge jars](docs/neoforge-compatibility.md)
 go in `build/loader-libs/`.
 
-The 26 Fabric targets are registered in `settings.gradle.kts` and `build.gradle.kts`.
+The 27 Fabric targets are registered in `settings.gradle.kts` and `build.gradle.kts`.
 Older dependency pins are in the [compatibility matrix](versions/vulkanmod/compatibility/build-targets.json);
 built-in Vulkan pins remain in `gradle.properties`. The primary short launch command targets 26.4:
 

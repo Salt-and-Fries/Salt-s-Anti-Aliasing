@@ -7,6 +7,7 @@ NeoForge builds use Minecraft's built-in Vulkan renderer. For earlier Minecraft 
 | 26.2 | 26.2.0.93 | 25 |
 | 26.3 | 26.3.0.119 | 25 |
 | 26.4 | 26.4.0.34-beta | 25 |
+| 26.4.1 | 26.4.1.7-beta | 25 |
 
 ## Installation
 
@@ -22,11 +23,11 @@ Run the Gradle wrapper with JDK 25. The release helper requires Python 3.11 or n
 
 ~~~sh
 python tools/build_loaders.py
-python tools/build_loaders.py --mc 26.3 --mc 26.4 --reuse-fabric
+python tools/build_loaders.py --mc 26.4 --mc 26.4.1 --reuse-fabric
 python tools/build_loaders.py --verify-only
 ~~~
 
-The first command builds Fabric references and all three NeoForge jars. The second reuses existing Fabric builds for selected versions. The third verifies existing artifacts. The helper checks loader metadata, mixins, optional Iris hooks, assets and native hashes before copying jars to `build/loader-libs/`. Both the helper and Gradle use `built_in_vulkan_targets` in `gradle.properties` to restrict NeoForge builds.
+The first command builds Fabric references and all four NeoForge jars. The second reuses existing Fabric builds for selected versions. The third verifies existing artifacts. The helper checks loader metadata, mixins, optional Iris hooks, assets and native hashes before copying jars to `build/loader-libs/`. Both the helper and Gradle use `built_in_vulkan_targets` in `gradle.properties` to restrict NeoForge builds.
 
 To build or run a single version from the repository root, use the wrapper directly. On Windows use `gradlew.bat`.
 
@@ -37,7 +38,7 @@ To build or run a single version from the repository root, use the wrapper direc
 
 The second command changes settings, exercises available modes and exits. Use a disposable single-player save named `Sweep` in the version's `run/neoforge/<version>/saves/` directory. Supply `-PdlssRuntimeDirectory=build/dlss-release-runtime` to test an external DLSS runtime. The release jars exclude the test code.
 
-## Validation
+## Earlier in-game validation for 26.2 through 26.4
 
 On Windows with an RTX 3060 Ti and an external DLSS runtime, NeoForge development clients ran at 1280 by 720. Each completed 15 mode checks, including Off and FSR 3 frame generation. The test opens the settings screen and checks the active mode after each switch.
 
