@@ -27,10 +27,15 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def adapter_for(mc, pins):
+    return pins.get("adapter_" + mc.replace(".", "_"), mc)
+
+
 def targets(pins):
     versions = pins["built_in_vulkan_targets"].split(",")
     adapters = {p.name for p in LOADERS.iterdir() if p.name[0].isdigit() and (p / "java").is_dir()}
-    require(len(versions) == len(adapters) and set(versions) == adapters,
+    require(len(versions) == len(set(versions)) and
+            {adapter_for(mc, pins) for mc in versions} == adapters and adapters <= set(versions),
             "NeoForge adapters must match the built-in Vulkan targets")
     for mc in versions:
         require(pins.get("neoforge_version_" + mc.replace(".", "_")), f"Missing NeoForge version for {mc}")
@@ -48,7 +53,7 @@ def build(mc, offline):
     subprocess.run(cmd + [":build"], cwd=ROOT, check=True)
 
 
-def verify(mc, version):
+def verify(mc, version, adapter):
     name = f"salts-anti-aliasing-neoforge-mc{mc}-{version}.jar"
     path = LOADERS / "build" / mc / "libs" / name
     fabric = ROOT / "build/libs" / f"salts-anti-aliasing-mc{mc}-{version}.jar"
@@ -86,7 +91,7 @@ def verify(mc, version):
                             f"Missing {cls}")
         if hook == "iris":
             plugin = PACKAGE + "client/compat/iris/IrisMixinPlugin.class"
-            source = ROOT / "versions" / mc / "fabric/src/client/java" / (plugin[:-6] + ".java")
+            source = ROOT / "versions" / adapter / "fabric/src/client/java" / (plugin[:-6] + ".java")
             names = re.findall(r'"([A-Za-z0-9]+Mixin)"', source.read_text(encoding="utf-8"))
             # The configs use the optional Iris plugin to supply the mixins at runtime.
             iris = PACKAGE + "mixin/client/iris/"
@@ -129,7 +134,7 @@ def main():
     for mc in args.mc or matrix:
         if not args.verify_only:
             build(mc, args.offline)
-        artifact = verify(mc, version)
+        artifact = verify(mc, version, adapter_for(mc, pins))
         shutil.copy2(artifact, output)
         print("Verified", artifact.name, flush=True)
 

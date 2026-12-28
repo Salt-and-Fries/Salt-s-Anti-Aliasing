@@ -44,7 +44,7 @@ def replace(text, old, new, expected=1):
 
 
 def generate(stage, version):
-    if version == "26.4":
+    if version in ("26.4", "26.4.1"):
         version = "26.3"  # Both releases use the same RenderPearl shader interface.
     destination = (ROOT / "versions/renderpearl/src/main/resources/assets/salts_anti_aliasing/shaders"
                    if version == "26.3" else ROOT / "versions" / version / ASSETS / "shaders")
@@ -95,7 +95,7 @@ def generate(stage, version):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--minecraft-version", choices=["26.2", "26.3", "26.4"])
+    parser.add_argument("--minecraft-version", choices=["26.2", "26.3", "26.4", "26.4.1"])
     parser.add_argument("--check", action="store_true", help="Compare staged outputs without modifying assets")
     args = parser.parse_args()
     sources()

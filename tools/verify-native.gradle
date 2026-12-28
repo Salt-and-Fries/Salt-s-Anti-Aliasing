@@ -151,12 +151,12 @@ def verifyPlugins = { ZipFile zip ->
             }
         }
     }
-    if (project.minecraft_version in ['26.3', '26.4'] && !foundIris)
+    if (project.findProperty('supports_iris') == true && !foundIris)
         throw new GradleException('Missing Iris mixin plugin registration')
 }
 ext.verifyOptionalPlugins = verifyPlugins
 
-if (project.minecraft_version in ['26.3', '26.4']) {
+if (project.findProperty('supports_iris') == true) {
     def regression = tasks.register('verifyArtifactFailures') {
         dependsOn 'verifyPublicJar'
         doLast {

@@ -13,7 +13,7 @@ abstract class SaltsModernProductionClientTask extends ClientProductionRunTask {
     }
 }
 
-def validateIris = project.hasProperty('validateIris') && project.minecraft_version in ['26.3', '26.4']
+def validateIris = project.hasProperty('validateIris') && project.supports_iris
 
 dependencies {
     if (validateIris)
@@ -54,7 +54,7 @@ tasks.register('runPackagedClientValidation', SaltsModernProductionClientTask) {
     }
     if (project.hasProperty('validateImprovedTransparency')) {
         doFirst {
-            if (!(project.minecraft_version in ['26.3', '26.4']) || project.hasProperty('validateIris'))
+            if (!project.supports_iris || project.hasProperty('validateIris'))
                 throw new GradleException('Improved transparency validation requires RenderPearl without a shader pack')
         }
         suffix += '-oit'

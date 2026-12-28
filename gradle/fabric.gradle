@@ -44,7 +44,7 @@ fabricApi {
     }
 }
 
-if (project.minecraft_version in ['26.2', '26.3', '26.4']) {
+if (project.minecraft_version in project.built_in_vulkan_targets.split(',')) {
     fabricApi.configureTests {
         createSourceSet = true
         modId = 'salts_anti_aliasing_validation'
@@ -80,20 +80,30 @@ dependencies {
     testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
     testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.11.4"
     testImplementation "net.caffeinemc:sodium-fabric-api:${project.sodium_api_version}"
-    if (project.minecraft_version in ['26.3', '26.4']) {
+    if (project.supports_iris) {
         testImplementation "maven.modrinth:iris:${project.iris_version}"
     }
 }
 
+// Compile patch releases against their own game and dependencies. Only reuse the
+// adapter sources and client mixins. Each release has its own main and test manifests.
+if (project.renderer_adapter != project.minecraft_version) {
+    def adapter = rootProject.file("versions/$project.renderer_adapter/fabric/src")
+    ['main', 'client', 'test', 'gametest'].each { name ->
+        sourceSets[name].java.srcDir new File(adapter, "$name/java")
+    }
+    sourceSets.client.resources.srcDir new File(adapter, 'client/resources')
+}
+
 // RenderPearl sources compile against each release's own game and optional mod APIs.
-if (project.minecraft_version in ['26.3', '26.4']) {
+if (project.supports_iris) {
     ['main', 'client', 'test', 'gametest'].each { name ->
         sourceSets[name].java.srcDir rootProject.file("versions/renderpearl/src/$name/java")
         sourceSets[name].resources.srcDir rootProject.file("versions/renderpearl/src/$name/resources")
     }
 }
 
-if (project.minecraft_version in ['26.2', '26.3']) {
+if (project.renderer_adapter in ['26.2', '26.3']) {
     sourceSets.client.java.srcDir rootProject.file('versions/modern/legacy-ui/client/java')
     sourceSets.gametest.java.srcDir rootProject.file('versions/modern/legacy-ui/gametest/java')
 }
@@ -140,7 +150,7 @@ processResources {
 
     // 26.4 renamed the fullscreen vertex shader. Keep the same shared effect definitions
     // and perform the substitution for both development and production resources.
-    if (project.minecraft_version == '26.4') {
+    if (project.renderer_adapter == '26.4') {
         filesMatching('assets/salts_anti_aliasing/post_effect/*.json') {
             filter { line -> line.replace('minecraft:core/screenquad', 'minecraft:core/screentriangle') }
         }
@@ -208,13 +218,14 @@ tasks.register('verifyPublicJar') {
                 zip.getInputStream(entry).withCloseable { new groovy.json.JsonSlurper().parse(it) }
             }
             def metadata = readJson('fabric.mod.json')
-            if (project.minecraft_version == '26.4') {
+            if (project.renderer_adapter == '26.4') {
                 def effects = names.findAll { it.startsWith('assets/salts_anti_aliasing/post_effect/') && it.endsWith('.json') }
                 if (effects.isEmpty() || effects.any { effect ->
                     readJson(effect).passes.any { it.vertex_shader == 'minecraft:core/screenquad' }
                 }) throw new GradleException('Missing or obsolete fullscreen effects for 26.4')
             }
-            if (metadata.id != 'salts_anti_aliasing' || metadata.environment != 'client'
+            if (metadata.id != 'salts_anti_aliasing' || metadata.version != rootProject.version.toString()
+                    || metadata.environment != 'client'
                     || metadata.depends.minecraft != project.minecraft_version)
                 throw new GradleException("The public jar must target the ${project.minecraft_version} Fabric client")
             if (names.any { it.startsWith('org/betterLostItems/salts_anti_aliasing/validation/') })

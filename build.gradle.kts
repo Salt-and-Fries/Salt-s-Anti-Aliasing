@@ -119,15 +119,18 @@ prism {
     }
 
     for (mc in builtInTargets) {
-        val suffix = if (mc == "26.4") "" else "_" + mc.replace('.', '_')
+        val targetKey = "_" + mc.replace('.', '_')
+        val suffix = if (mc == providers.gradleProperty("minecraft_version").get()) "" else targetKey
+        val adapter = providers.gradleProperty("adapter" + targetKey).getOrElse(mc)
         fun pin(key: String) = providers.gradleProperty(key + suffix).get()
-        val hasIris = mc != "26.2"
+        val hasIris = adapter != "26.2"
         version(mc) {
             javaVersion = 25
             neoFormVersion = if (mc == "26.2") "26.2-2" else "$mc-1"
 
             fabric {
-                loaderVersion = providers.gradleProperty(if (mc == "26.4") "loader_version_26_4" else "loader_version").get()
+                loaderVersion = providers.gradleProperty("loader_version" + targetKey)
+                    .orElse(providers.gradleProperty("loader_version")).get()
                 fabricApi(pin("fabric_version"))
                 dependencies {
                     compileOnly("com.terraformersmc:modmenu:" + pin("modmenu_version"))
@@ -137,12 +140,14 @@ prism {
                 rawLoom { splitEnvironmentSourceSets() }
                 rawProject {
                     extensions.extraProperties["minecraft_version"] = mc
+                    extensions.extraProperties["renderer_adapter"] = adapter
+                    extensions.extraProperties["supports_iris"] = hasIris
                     for (key in listOf("fabric_version", "modmenu_version", "sodium_api_version",
                             "sodium_stable_runtime", "sodium_stable_sha256")) {
                         extensions.extraProperties[key] = pin(key)
                     }
                     if (hasIris) extensions.extraProperties["iris_version"] = pin("iris_version")
-                    if (mc != "26.4") {
+                    if (providers.gradleProperty("sodium_beta_runtime" + suffix).isPresent) {
                         extensions.extraProperties["sodium_beta_runtime"] = pin("sodium_beta_runtime")
                         extensions.extraProperties["sodium_beta_sha256"] = pin("sodium_beta_sha256")
                     }
@@ -159,7 +164,7 @@ val vulkanModTargets = (groovy.json.JsonSlurper().parse(
 val fabricTargets = vulkanModTargets + builtInTargets
 
 // The common boundary compiles the portable sources alone. They use the JDK and Gson's
-// SerializedName annotation. Avoid generating 26 decompiled game jars just for that annotation.
+// SerializedName annotation. Avoid generating decompiled game jars just for that annotation.
 // Fabric still compiles all adapters against each version's real game and loader libraries.
 for (mc in fabricTargets) {
     project(":$mc:common") {
