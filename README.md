@@ -27,9 +27,10 @@ Open [Actions → Remote validation](https://github.com/Salt-and-Fries/Salt-s-An
 
 - **Fabric + NeoForge** runs JUnit on each loader, compiles Fabric client tests, checks jar metadata, mixins and native payloads, and compares shaders and assets across loaders.
 - **VulkanMod tests and jars** runs the shared backend tests with Mesa software Vulkan and checks the 23 older Fabric jars.
+- **Windows shader compiler and JNI** runs the Windows-only executor test and exercises the bundled FSR bridge on x64.
 - The job summaries show the tested revision and counts. Download the paired jars from the run's **Artifacts** section, for example `jars-mc26.4.1`. Reports and jars expire after five days.
 
-The hosted checks do not start Minecraft or run the Windows SDKs. The separate client workflows exercise in-game scenarios and need hardware and drivers that support the requested features.
+The hosted checks do not start Minecraft or render frames with vendor upscalers. The separate client workflows exercise in-game scenarios and need hardware and drivers that support the requested features.
 
 ## Project Layout
 
