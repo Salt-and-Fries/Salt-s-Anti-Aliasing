@@ -11,7 +11,7 @@
 ### Minecraft 26.4.1
 
 - Added separate Fabric and NeoForge jars for 26.4.1 under mod version 1.4. Existing 26.4 jars remain separate.
-- Added the Iris 1.12.5 integration for Fabric 26.4.1 with Sodium 0.9.4.
+- Added Iris 1.12.5 support for Minecraft 26.4.1 on both loaders.
 - Expanded GitHub Actions tests and added downloadable jar pairs for the built-in Vulkan targets.
 
 ### Minecraft 26.4

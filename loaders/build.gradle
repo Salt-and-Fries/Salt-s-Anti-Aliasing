@@ -54,7 +54,9 @@ dependencies {
     compileOnly sodium
     testImplementation sodium
     if (pearl) {
-        def iris = "maven.modrinth:iris:" + (mc == '26.3' ? 'FXnlSFOS' : pin('iris_version'))
+        def irisId = pins['neoforge_iris_' + adapter.replace('.', '_')]
+        if (!irisId) throw new GradleException("Missing NeoForge Iris build for $mc")
+        def iris = "maven.modrinth:iris:$irisId"
         compileOnly iris
         testImplementation iris
     }
@@ -106,6 +108,8 @@ processResources {
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 test {
     useJUnitPlatform()
+    systemProperty 'salts.test.minecraft', mc
+    systemProperty 'salts.test.loader', 'neoforge'
     jvmArgs '--enable-native-access=ALL-UNNAMED'
 }
 

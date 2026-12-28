@@ -142,6 +142,8 @@ if (project.hasProperty('sodiumProfile')) {
 
 test {
     useJUnitPlatform()
+    systemProperty 'salts.test.minecraft', project.minecraft_version
+    systemProperty 'salts.test.loader', 'fabric'
     jvmArgs '--enable-native-access=ALL-UNNAMED'
 }
 
