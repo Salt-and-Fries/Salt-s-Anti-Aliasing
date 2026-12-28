@@ -10,7 +10,12 @@ final class NativeFeatureRetirement {
     private int inactiveFrames;
 
     void active() {
+        reset();
         used = true;
+    }
+
+    void reset() {
+        used = false;
         inactiveFrames = 0;
         if (fence != null) {
             fence.close();

@@ -33,6 +33,7 @@ public abstract class GameRendererMixin {
 
     @Inject(method = "renderItemInHand", at = @At("HEAD"))
     private void saltsAntiAliasing$beginHandRendering(CallbackInfo ci) {
+        if (!saltsAntiAliasing$normalView) return;
         GameRenderer renderer = (GameRenderer) (Object) this;
         var runtime = org.betterLostItems.salts_anti_aliasing.client.SaltsAntiAliasingClient.runtimeOrNull();
         if (runtime != null) runtime.beforeHandRendering(renderer);
@@ -41,6 +42,7 @@ public abstract class GameRendererMixin {
 
     @Inject(method = "renderItemInHand", at = @At("RETURN"))
     private void saltsAntiAliasing$resolveHand(CallbackInfo ci) {
+        if (!saltsAntiAliasing$normalView) return;
         org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanHandAaController.instance().end();
     }
 
@@ -88,8 +90,9 @@ public abstract class GameRendererMixin {
     @Final
     private GlobalSettingsUniform globalSettingsUniform;
 
-    @Unique
-    private boolean saltsAntiAliasing$globalScreenSizeOverridden;
+    @Unique private boolean saltsAntiAliasing$globalScreenSizeOverridden;
+    @Unique private boolean saltsAntiAliasing$normalView;
+    @Unique private boolean saltsAntiAliasing$sceneOpen;
 
     /**
      * Lets internal-resolution modes temporarily replace Minecraft's main render target.
@@ -103,30 +106,38 @@ public abstract class GameRendererMixin {
         }
     }
 
-    /**
-     * Activates the internal scene target before any resolution-dependent world state is prepared.
-     */
-    @Inject(method = "renderLevel", at = @At("HEAD"))
-    private void saltsAntiAliasing$beginResolutionScopedScene(
-            DeltaTracker deltaTracker,
-            CallbackInfo callbackInfo
-    ) {
-        GameRenderer gameRenderer = (GameRenderer) (Object) this;
-        saltsAntiAliasing$globalScreenSizeOverridden = false;
-        ModernMinecraftHooks.beginSceneRendering(gameRenderer);
-
-        RenderTarget sceneTarget = gameRenderer.mainRenderTarget();
-        WindowRenderState windowState = gameRenderState.windowRenderState;
-        if (sceneTarget.width != windowState.width || sceneTarget.height != windowState.height) {
-            saltsAntiAliasing$updateGlobalSettings(
-                    sceneTarget.width,
-                    sceneTarget.height,
-                    deltaTracker
-            );
-            saltsAntiAliasing$globalScreenSizeOverridden = true;
+    // Only the normal display frame enters this scope. Panorama capture calls renderLevel
+    // directly for each face and must never consume or advance the main camera's history.
+    @com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation(
+            method = "render", at = @At(value = "INVOKE", target =
+                    "Lnet/minecraft/client/renderer/GameRenderer;renderLevel(Lnet/minecraft/client/DeltaTracker;)V"))
+    private void saltsAntiAliasing$renderWorld(GameRenderer gameRenderer, DeltaTracker deltaTracker,
+            com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        saltsAntiAliasing$normalView = true;
+        saltsAntiAliasing$sceneOpen = true;
+        boolean completed = false;
+        try {
+            ModernMinecraftHooks.beginSceneRendering(gameRenderer);
+            RenderTarget sceneTarget = gameRenderer.mainRenderTarget();
+            WindowRenderState windowState = gameRenderState.windowRenderState;
+            if (sceneTarget.width != windowState.width || sceneTarget.height != windowState.height) {
+                saltsAntiAliasing$globalScreenSizeOverridden = true;
+                saltsAntiAliasing$updateGlobalSettings(sceneTarget.width, sceneTarget.height, deltaTracker);
+            }
+            ModernMinecraftHooks.prepareTemporalJitter(gameRenderer);
+            original.call(gameRenderer, deltaTracker);
+            completed = !saltsAntiAliasing$sceneOpen;
+        } finally {
+            saltsAntiAliasing$normalView = false;
+            saltsAntiAliasing$sceneOpen = false;
+            if (!completed) {
+                try {
+                    saltsAntiAliasing$restoreSize(deltaTracker);
+                } finally {
+                    ModernMinecraftHooks.abortWorld();
+                }
+            }
         }
-
-        ModernMinecraftHooks.prepareTemporalJitter(gameRenderer);
     }
 
     /**
@@ -139,6 +150,7 @@ public abstract class GameRendererMixin {
             index = 0
     )
     private Matrix4f saltsAntiAliasing$configureTemporalProjection(Matrix4f projectionMatrix) {
+        if (!saltsAntiAliasing$sceneOpen) return projectionMatrix;
         return ModernMinecraftHooks.configureTemporalProjection(
                 projectionMatrix,
                 gameRenderState.levelRenderState.cameraRenderState
@@ -157,12 +169,18 @@ public abstract class GameRendererMixin {
             )
     )
     private void saltsAntiAliasing$endSceneRendering(DeltaTracker deltaTracker, CallbackInfo callbackInfo) {
-        if (saltsAntiAliasing$globalScreenSizeOverridden) {
-            WindowRenderState windowState = gameRenderState.windowRenderState;
-            saltsAntiAliasing$updateGlobalSettings(windowState.width, windowState.height, deltaTracker);
-            saltsAntiAliasing$globalScreenSizeOverridden = false;
-        }
+        if (!saltsAntiAliasing$sceneOpen) return;
+        saltsAntiAliasing$restoreSize(deltaTracker);
         ModernMinecraftHooks.endSceneRendering((GameRenderer) (Object) this);
+        saltsAntiAliasing$sceneOpen = false;
+    }
+
+    @Unique
+    private void saltsAntiAliasing$restoreSize(DeltaTracker deltaTracker) {
+        if (!saltsAntiAliasing$globalScreenSizeOverridden) return;
+        saltsAntiAliasing$globalScreenSizeOverridden = false;
+        WindowRenderState windowState = gameRenderState.windowRenderState;
+        saltsAntiAliasing$updateGlobalSettings(windowState.width, windowState.height, deltaTracker);
     }
 
     @Unique
@@ -186,7 +204,7 @@ public abstract class GameRendererMixin {
     }
 
     /**
-     * Runs post effects after fog has ended the scene frame and before HUD rendering.
+     * Runs post effects immediately before FogRenderer.endFrame() and before HUD rendering.
      */
     @Inject(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/fog/FogRenderer;endFrame()V"))
     private void saltsAntiAliasing$applySceneOnlyPostProcessing(DeltaTracker deltaTracker, boolean renderLevel, CallbackInfo callbackInfo) {

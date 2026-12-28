@@ -29,8 +29,17 @@ public final class VulkanMsaaPipelineVariants {
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<String, VariantKey> NATIVE_VARIANTS = new ConcurrentHashMap<>();
 
-    private VulkanMsaaPipelineVariants() {
+    private VulkanMsaaPipelineVariants() {}
+
+    /** Called after the resource reload future completes, or after device drain. */
+    public static void clearVariants() {
+        VARIANTS.clear();
+        NATIVE_VARIANTS.clear();
+        VulkanAttachmentPipelineVariants.clearVariants();
+        VulkanTextureDetail.clearVariants();
     }
+
+    static int sourceCount() { return VARIANTS.size(); }
 
     public static CompiledRenderPipeline rememberSource(RenderPipeline source, CompiledRenderPipeline compiled) {
         if (compiled != null) {

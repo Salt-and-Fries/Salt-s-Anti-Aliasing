@@ -34,7 +34,9 @@ final class HeadlessVulkan implements AutoCloseable {
             if (count.get(0) == 0) throw new IllegalStateException("No Vulkan GPU");
             var devices = stack.mallocPointer(count.get(0));
             VulkanContext.check(vkEnumeratePhysicalDevices(instance, count, devices), "Enumerate GPUs");
-            var physical = new VkPhysicalDevice(devices.get(0), instance);
+            int index = Integer.getInteger("salts.gpuIndex", 0);
+            if (index < 0 || index >= devices.capacity()) throw new IllegalArgumentException("No Vulkan GPU at index " + index);
+            var physical = new VkPhysicalDevice(devices.get(index), instance);
             vkGetPhysicalDeviceQueueFamilyProperties(physical, count, null);
             var families = VkQueueFamilyProperties.calloc(count.get(0), stack);
             vkGetPhysicalDeviceQueueFamilyProperties(physical, count, families);
@@ -74,7 +76,7 @@ final class HeadlessVulkan implements AutoCloseable {
             var properties = VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(physical, properties);
             System.out.println("SALTS_VULKANMOD_GPU " + properties.deviceNameString());
-        } catch (RuntimeException e) { close(); throw e; }
+        } catch (RuntimeException | AssertionError e) { close(); throw e; }
     }
 
     void begin() {

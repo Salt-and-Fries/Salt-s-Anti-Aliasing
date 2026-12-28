@@ -34,7 +34,9 @@ public final class VulkanSceneSgsrController {
     private final TextureTarget[] history = new TextureTarget[2];
     private RenderTarget main;
     private GpuBuffer spatialConfig, temporalConfig;
-    private boolean active, disabled, resetPending = true;
+    private boolean active, resetPending = true;
+    private volatile boolean disabled;
+    boolean captureDisabled() { return disabled; }
     private int readHistory, stillFrames;
     private String lastConfiguration;
     private AntiAliasingMode mode = AntiAliasingMode.OFF;
@@ -49,14 +51,15 @@ public final class VulkanSceneSgsrController {
     public void beginSceneRendering(GameRenderer renderer, AntiAliasingConfig config) {
         RenderSystem.assertOnRenderThread();
         clearFrameState();
-        if (!config.mode.usesSgsr()) { destroyResources(); return; }
+        if (!config.mode.usesSgsr()) { lastConfiguration = null; destroyResources(); return; }
         mode = config.mode;
         RenderTarget destination = renderer.mainRenderTarget();
         String signature = mode + ":" + config.spatialAa() + ":" + config.sceneRenderScale() + ":" + config.sgsr1QualityPreset + ":" + config.sgsr2QualityPreset
                 + ":" + destination.width + "x" + destination.height + ":" + config.tuning.sgsr1EdgeDirection
                 + ":" + config.tuning.sgsr1EdgeThreshold + ":" + config.tuning.sgsr1EdgeSharpness;
         if (!signature.equals(lastConfiguration)) { retry(); lastConfiguration = signature; }
-        if (disabled || Minecraft.getInstance().level == null || !destination.useDepth) return;
+        if (disabled) { destroyResources(); return; }
+        if (Minecraft.getInstance().level == null || !destination.useDepth) return;
         try {
             if (destination.getColorTexture().getFormat() != GpuFormat.RGBA8_UNORM)
                 throw new IllegalStateException("SGSR currently requires the standard SDR scene format");
@@ -69,7 +72,7 @@ public final class VulkanSceneSgsrController {
             spatialInput.prepare(config, destination);
             main = destination;
             active = true;
-        } catch (RuntimeException e) { destroyTargets(); fail("SGSR scene setup failed", e); }
+        } catch (RuntimeException e) { VulkanFailures.requireRecoverable(e); destroyTargets(); fail("SGSR scene setup failed", e); }
     }
 
     public void endSceneRendering(GameRenderer renderer, AntiAliasingConfig config) {
@@ -85,7 +88,7 @@ public final class VulkanSceneSgsrController {
                 spatialInput.report(config, input);
             }
         } catch (RuntimeException e) {
-            try { VulkanColorBlitter.blitColor(scene,main); } catch (RuntimeException fallback) { e.addSuppressed(fallback); }
+            VulkanFailures.restore(e, () -> VulkanColorBlitter.blitColor(scene, main));
             fail("SGSR resolve failed",e);
         } finally { preAaPool.endFrame(); clearFrameState(); }
     }
@@ -111,6 +114,7 @@ public final class VulkanSceneSgsrController {
     private boolean temporalResolve() {
         var temporal = VulkanSceneTemporalController.instance();
         if (!temporal.hasValidFrameMatrices()) {
+            RenderingHealth.failure(mode, "Missing camera transform");
             VulkanColorBlitter.blitColor(scene,main); resetPending = true; return false;
         }
         VulkanFsrColorTransferRenderer.instance().decode(scene,linearInput);
@@ -153,7 +157,9 @@ public final class VulkanSceneSgsrController {
             data.putFloat(temporal.currentJitterTexelX()).putFloat(-temporal.currentJitterTexelY());
             data.putFloat((float)main.width/scene.width).putFloat(SgsrTemporalParameters.varianceScale(scene.width,scene.height,main.width,main.height));
             data.putFloat((float)Math.tan(temporal.cameraFovY()*.5)*scene.width/scene.height);
-            data.putFloat(stillFrames>5 ? .3f : 0f).putFloat(reset ? 1f : 0f).putInt(still ? 1 : 0).flip();
+            data.putFloat(stillFrames>5 ? .3f : 0f).putFloat(reset ? 1f : 0f).putInt(still ? 1 : 0);
+            SgsrTemporalParameters.skyClipToPrevious(current, previous, temporal.cameraTranslationToPreviousArray()).get(data);
+            data.position(data.position() + 16 * Float.BYTES).flip();
             temporalConfig = upload(temporalConfig,data,"SGSR 2 Params");
         }
     }
@@ -195,16 +201,16 @@ public final class VulkanSceneSgsrController {
                 || (velocity!=null)!=temporal || (spatialOutput!=null && (spatialOutput.width!=outputWidth || spatialOutput.height!=outputHeight))))
             destroyTargets();
         if (scene != null) return;
-        scene = new TextureTarget("Salt's SGSR Scene", sceneWidth, sceneHeight, true, GpuFormat.RGBA8_UNORM);
-        linearInput = new TextureTarget("Salt's SGSR Linear Input", width, height, false, GpuFormat.RGBA16_FLOAT);
+        scene = new OwnedTextureTarget("Salt's SGSR Scene", sceneWidth, sceneHeight, true, GpuFormat.RGBA8_UNORM);
+        linearInput = new OwnedTextureTarget("Salt's SGSR Linear Input", width, height, false, GpuFormat.RGBA16_FLOAT);
         if (temporal) {
-            velocity = new TextureTarget("Salt's SGSR Dynamic Velocities", width, height, true, GpuFormat.RGBA16_FLOAT);
-            motionDepth = new TextureTarget("Salt's SGSR Motion Depth", width, height, false, GpuFormat.RGBA16_FLOAT);
+            velocity = new OwnedTextureTarget("Salt's SGSR Dynamic Velocities", width, height, true, GpuFormat.RGBA16_FLOAT);
+            motionDepth = new OwnedTextureTarget("Salt's SGSR Motion Depth", width, height, false, GpuFormat.RGBA16_FLOAT);
             for (int i=0;i<2;i++) {
-                history[i] = new TextureTarget("Salt's SGSR History "+i, outputWidth, outputHeight, false, GpuFormat.RGBA16_FLOAT);
+                history[i] = new OwnedTextureTarget("Salt's SGSR History "+i, outputWidth, outputHeight, false, GpuFormat.RGBA16_FLOAT);
                 RenderSystem.getDevice().createCommandEncoder().clearColorTexture(history[i].getColorTexture(),ZERO);
             }
-        } else spatialOutput = new TextureTarget("Salt's SGSR Spatial Output", outputWidth, outputHeight, false, GpuFormat.RGBA16_FLOAT);
+        } else spatialOutput = new OwnedTextureTarget("Salt's SGSR Spatial Output", outputWidth, outputHeight, false, GpuFormat.RGBA16_FLOAT);
         resetPending = true; readHistory = stillFrames = 0;
     }
 
@@ -234,7 +240,7 @@ public final class VulkanSceneSgsrController {
         spatialConfig=temporalConfig=null;
     }
     public void release() { clearFrameState(); destroyResources(); }
-    private void clearFrameState() { active=false; main=null; }
+    void clearFrameState() { active=false; main=null; }
     private static Identifier id(String name) { return Identifier.parse("salts_anti_aliasing:"+name); }
 
     public RenderTarget overrideMainTarget() { return active ? scene : null; }

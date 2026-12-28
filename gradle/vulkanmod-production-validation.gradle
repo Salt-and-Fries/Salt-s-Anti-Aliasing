@@ -1,3 +1,4 @@
+import java.nio.file.Files
 import groovy.json.JsonSlurper
 import net.fabricmc.loom.task.RemapJarTask
 import net.fabricmc.loom.task.prod.ClientProductionRunTask
@@ -11,16 +12,7 @@ abstract class SaltsProductionClientTask extends ClientProductionRunTask {
             exec.commandLine(new File(project.property('clientJavaHome').toString(), 'bin/java.exe').absolutePath)
         else
             super.configureCommand(exec)
-        if (project.hasProperty('vulkanValidationLogDirectory'))
-            exec.environment 'VK_KHRONOS_VALIDATION_LOG_FILENAME',
-                    new File(project.rootProject.file(project.property('vulkanValidationLogDirectory')),
-                            "${project.minecraft_version}-${name}.txt").absolutePath
-        def modeProperty = "vulkanValidationModes.${project.minecraft_version}"
-        if (project.hasProperty(modeProperty)) {
-            def modes = project.property(modeProperty).toString().trim()
-            if (modes.isEmpty()) throw new GradleException("${modeProperty} must name rendering modes")
-            exec.environment 'SALTS_VULKANMOD_TEST_MODES', modes
-        }
+        exec.environment extensions.extraProperties.get('saltsValidationEnvironment')
     }
 }
 
@@ -53,6 +45,12 @@ tasks.register('runPackagedClientValidation', SaltsProductionClientTask) {
     dependsOn tasks.named('verifyPublicJar')
     mods.from packagedValidation
     runDir = rootProject.layout.projectDirectory.dir("run/${project.minecraft_version}/packaged-validation")
+    // Minecraft 1.19.4 and 1.20.1 share an LWJGL core version but bundle different
+    // VMA DLLs. A loaded DLL cannot be replaced by a concurrent client on Windows.
+    // Minecraft queries the storage volume before LWJGL starts extraction.
+    def natives = project.layout.buildDirectory.dir('validation/packaged-lwjgl-natives')
+    doFirst { Files.createDirectories(natives.get().asFile.toPath()) }
+    jvmArgs.add('-Dorg.lwjgl.system.SharedLibraryExtractPath=' + natives.get().asFile.absolutePath)
     programArgs.addAll '--username', 'Player0', '--version', project.minecraft_version, '--accessToken', 'FabricMC',
             '--width', '1280', '--height', '720'
     if (!legacyValidation) {
@@ -61,16 +59,6 @@ tasks.register('runPackagedClientValidation', SaltsProductionClientTask) {
     }
     if (project.hasProperty('dlssRuntimeDirectory'))
         jvmArgs.add "-Dsalts.dlss.pluginPath=${rootProject.file(project.property('dlssRuntimeDirectory')).absolutePath}"
-    doFirst {
-            def result = runDir.file('salts-validation-result.json').get().asFile
-            if (result.exists()) result.delete()
-    }
-    doLast {
-            def result = runDir.file('salts-validation-result.json').get().asFile
-            if (!result.exists()) throw new GradleException('Packaged client validation exited without a result')
-            def report = new JsonSlurper().parse(result)
-            if (report.status != 'PASS') throw new GradleException("Packaged client validation failed: ${report.failure}")
-    }
 }
 
 // Loom targets share the assets cache. Honour other downloads already present in a

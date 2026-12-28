@@ -20,6 +20,7 @@ public final class VulkanTextureDetail {
     private static int activeQuarterSteps;
 
     private VulkanTextureDetail() {}
+    static void clearVariants() { VARIANTS.clear(); }
 
     public static void beginScene(AntiAliasingConfig config, int renderWidth, int displayWidth) {
         boolean nativeTemporal =

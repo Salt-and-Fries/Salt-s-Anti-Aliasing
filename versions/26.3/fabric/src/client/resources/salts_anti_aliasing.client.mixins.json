@@ -8,6 +8,7 @@
     "CommandEncoderAccessor",
     "DebugEntryFpsMixin",
     "FrontendGpuDeviceMixin",
+    "PassSampleMixin",
     "FrontendRenderPassMixin",
     "GameRendererMixin",
     "GpuDeviceAccessor",

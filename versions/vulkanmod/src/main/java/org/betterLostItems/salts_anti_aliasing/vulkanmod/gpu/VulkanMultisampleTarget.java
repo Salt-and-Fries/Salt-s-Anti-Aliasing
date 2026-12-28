@@ -11,7 +11,7 @@ import static org.lwjgl.vulkan.VK12.*;
 /** World attachments with a hardware color and depth resolve at every pass boundary. */
 public final class VulkanMultisampleTarget implements AutoCloseable {
     public final VulkanImageResource color, depth;
-    public final int samples;
+    public final int samples, supportedSamples;
     private final int depthResolveMode;
     private boolean clear;
     private final float[] clearColor = new float[4];
@@ -41,13 +41,14 @@ public final class VulkanMultisampleTarget implements AutoCloseable {
             if ((resolve.supportedDepthResolveModes() & depthResolveMode) == 0)
                 throw new IllegalStateException("Depth resolve is unavailable");
         }
+        supportedSamples = supported;
         var pair = allocateSupported(supported, requestedSamples, count -> {
             var colorImage = VulkanImageResource.create(context, destination.width, destination.height, destination.format,
                     VK_IMAGE_ASPECT_COLOR_BIT, count);
             try {
                 return new Attachments(colorImage, VulkanImageResource.create(context, destination.width, destination.height,
                         destinationDepth.format, destinationDepth.aspect, count));
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {
                 colorImage.close();
                 throw e;
             }

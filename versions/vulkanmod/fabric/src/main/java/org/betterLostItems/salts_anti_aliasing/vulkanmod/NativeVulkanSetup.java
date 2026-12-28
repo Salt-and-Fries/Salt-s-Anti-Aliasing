@@ -23,6 +23,12 @@ public final class NativeVulkanSetup {
     private static VulkanFrameGenerationQueuePlanner.Plan queues;
     private static boolean frameGenerationFeatures;
     private static boolean dynamicRendering;
+    private static boolean sampleShading;
+    static boolean handSupported() { return dynamicRendering && sampleShading; }
+
+    static void frameGenerationSurface(boolean supported) {
+        FsrRuntime.instance().setFrameGenerationDeviceFeaturesAvailable(supported && frameGenerationFeatures && queues != null);
+    }
     private static int framebufferSamples;
     private static int maximumSceneDimension;
     public static int spatialSampleMask() { return dynamicRendering ? framebufferSamples : 0; }
@@ -69,8 +75,10 @@ public final class NativeVulkanSetup {
         Set<String> available = deviceExtensions(stack, physical);
         Set<String> enabled = strings(info.ppEnabledExtensionNames());
         var features = new VulkanFeatureChain(stack, physical, info);
-        dynamicRendering = features.enable("VkPhysicalDeviceDynamicRenderingFeatures", "dynamicRendering");
-        for (String core : List.of("sampleRateShading", "shaderInt16", "shaderStorageImageExtendedFormats", "shaderStorageImageReadWithoutFormat", "shaderStorageImageWriteWithoutFormat"))
+        // The legacy hooks use the KHR commands, even on 1.3-capable devices.
+        dynamicRendering = available.contains("VK_KHR_dynamic_rendering") && features.enable("VkPhysicalDeviceDynamicRenderingFeatures", "dynamicRendering");
+        sampleShading = features.enableCore("sampleRateShading");
+        for (String core : List.of("shaderInt16", "shaderStorageImageExtendedFormats", "shaderStorageImageReadWithoutFormat", "shaderStorageImageWriteWithoutFormat"))
             features.enableCore(core);
         frameGenerationFeatures = features.enableCore("shaderStorageImageReadWithoutFormat")
                 & features.enableCore("shaderStorageImageWriteWithoutFormat");
@@ -194,7 +202,9 @@ public final class NativeVulkanSetup {
         DlssRuntime.instance().shutdown();
         XessRuntime.instance().shutdown();
         FsrRuntime.instance().shutdown();
-        queues = null; frameGenerationFeatures = false;
+        queues = null;
+        frameGenerationFeatures = dynamicRendering = sampleShading = false;
+        framebufferSamples = maximumSceneDimension = 0;
     }
 
     private static Set<String> strings(PointerBuffer pointers) {

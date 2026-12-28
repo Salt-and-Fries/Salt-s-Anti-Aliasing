@@ -33,6 +33,9 @@ public final class MultisampleWorld extends Framebuffer implements AutoCloseable
     }
 
     public int samples() { return target.samples; }
+    public boolean coverage() { return pass.alphaToCoverage; }
+    public static int cachedPasses() { return PASSES.size(); }
+    public int supportedSamples() { return target.supportedSamples; }
     public void seedHand(VkCommandBuffer commands, VulkanFrameResources frame, VulkanImageResource color, VulkanImageResource depth) {
         target.destinations(color, depth);
         target.seedHand(commands, frame);
@@ -47,14 +50,25 @@ public final class MultisampleWorld extends Framebuffer implements AutoCloseable
     }
     @Override public long getColorAttachmentView() { return target.color.view; }
     @Override public long getDepthImageView() { return target.depth.view; }
-    @Override public void close() { target.close(); }
+    @Override public void close() {
+        // PipelineState uses pass identity as a cache key. Keep the signature, drop the retired attachments.
+        if (pass.world == this) {
+            pass.world = null;
+            pass.setFramebuffer(null);
+        }
+        target.close();
+    }
 
     public static final class Pass extends RenderPass {
         public final boolean alphaToCoverage;
         public final boolean hand;
-        public MultisampleWorld world;
+        public final int samples, colorFormat, depthFormat;
+        private MultisampleWorld world;
         Pass(MultisampleWorld framebuffer, boolean alphaToCoverage, boolean hand) {
             super(framebuffer, null, null);
+            this.samples = framebuffer.target.samples;
+            this.colorFormat = framebuffer.target.color.format;
+            this.depthFormat = framebuffer.target.depth.format;
             this.world = framebuffer; this.alphaToCoverage = alphaToCoverage;
             this.hand = hand;
         }

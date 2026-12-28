@@ -1,3 +1,5 @@
+import java.nio.file.Files
+
 // VulkanMod-backed targets share their GPU implementation, not Minecraft's native Vulkan APIs.
 group = rootProject.group
 
@@ -17,11 +19,16 @@ if (project.hasProperty('clientJavaHome')) {
 }
 
 sourceSets.main {
+    java.srcDir rootProject.file('versions/fabric-shared/src/main/java')
+    java.srcDir rootProject.file('versions/fabric-platform/src/main/java')
     java.srcDir rootProject.file('versions/vulkanmod/src/main/java')
     java.srcDir rootProject.file('versions/vulkanmod/fabric/src/main/java')
     java.srcDir rootProject.file("versions/vulkanmod/adapters/${project.vulkanmod_adapter}/src/main/java")
     if (!(project.vulkanmod_adapter in ['mc1_18_2', 'mc1_19_2', 'mc1_19_3', 'mc1_19_4', 'mc1_20']))
         java.srcDir rootProject.file('versions/vulkanmod/adapters/shared_object_backend/src/main/java')
+    // Classic 1.18.2 and 1.19.3 have no batched arena uploads.
+    if (!(project.vulkanmod_adapter in ['mc1_18_2', 'mc1_19_3']))
+        java.srcDir rootProject.file('versions/vulkanmod/adapters/shared_transfer/src/main/java')
     if (!(project.vulkanmod_adapter in ['mc1_18_2', 'mc1_19_2', 'mc1_19_3', 'mc1_19_4', 'mc1_20_2', 'mc1_20_5']))
         java.srcDir rootProject.file('versions/vulkanmod/adapters/shared_arena_upload/src/main/java')
     resources.srcDir rootProject.file('versions/26.2/common/src/main/resources')
@@ -98,24 +105,21 @@ if (legacyValidation) {
         source sourceSets.gametest
         programArgs '--username', 'Player0'
     }
-    tasks.named('runClientGameTest') {
-        doFirst {
-            def result = rootProject.file("run/${project.minecraft_version}/validation/salts-validation-result.json")
-            if (result.exists()) result.delete()
-        }
-        doLast {
-            def result = rootProject.file("run/${project.minecraft_version}/validation/salts-validation-result.json")
-            if (!result.exists()) throw new GradleException('Legacy client validation exited without a result')
-            def report = new groovy.json.JsonSlurper().parse(result)
-            if (report.status != 'PASS') throw new GradleException("Legacy client validation failed: ${report.failure}")
-        }
-    }
 }
 sourceSets.gametest {
+    java.srcDir rootProject.file('versions/vulkanmod/adapters/shared_validation/src/gametest/java')
+    if (project.vulkanmod_adapter in ['mc1_18_2', 'mc1_19_3'])
+        java.srcDir rootProject.file('versions/vulkanmod/adapters/shared_classic_validation/src/gametest/java')
+    if (legacyValidation) java.srcDir rootProject.file('versions/vulkanmod/adapters/shared_legacy_validation/src/gametest/java')
     java.srcDir rootProject.file("versions/vulkanmod/adapters/${project.vulkanmod_adapter}/src/gametest/java")
     resources.srcDir rootProject.file("versions/vulkanmod/adapters/${project.vulkanmod_adapter}/src/gametest/resources")
 }
+def gameTestNatives = project.layout.buildDirectory.dir('validation/lwjgl-natives')
+tasks.named('runClientGameTest') {
+    doFirst { Files.createDirectories(gameTestNatives.get().asFile.toPath()) }
+}
 loom.runs.named('clientGameTest') {
+    vmArg('-Dorg.lwjgl.system.SharedLibraryExtractPath=' + gameTestNatives.get().asFile.absolutePath)
     runDir rootProject.file("run/${project.minecraft_version}/validation").absolutePath
     vmArg '-Dorg.lwjgl.system.stackSize=512'
     if (project.hasProperty('dlssRuntimeDirectory'))

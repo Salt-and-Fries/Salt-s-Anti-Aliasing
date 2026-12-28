@@ -16,6 +16,7 @@ import net.minecraft.client.renderer.GameRenderer;
 import org.betterLostItems.salts_anti_aliasing.SaltsAntiAliasing;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingConfig;
 import org.betterLostItems.salts_anti_aliasing.client.config.AntiAliasingMode;
+import org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth;
 import org.betterLostItems.salts_anti_aliasing.client.config.MsaaSampleLevel;
 import org.betterLostItems.salts_anti_aliasing.client.metrics.MetricsDiagnostics;
 import org.betterLostItems.salts_anti_aliasing.mixin.client.GpuDeviceAccessor;
@@ -136,25 +137,19 @@ public final class VulkanSceneMsaaController {
 
         try {
             active = false;
-            if (mainTarget != null
-                    && mainTarget.getColorTexture() != null
-                    && msaaTarget != null
-                    && msaaTarget.getColorTexture() != null) {
-                try (var gpuTiming = VulkanGpuProfiler.scope("MSAA.resolve")) { resolveColor(msaaTarget, mainTarget); }
-                resolvedSamples = msaaTargetSamples;
-                if (config.mode == AntiAliasingMode.MSAA)
-                    org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.success(config.mode,mainTarget.width,mainTarget.height);
-            }
+            if (mainTarget == null || mainTarget.getColorTexture() == null
+                    || msaaTarget == null || msaaTarget.getColorTexture() == null)
+                throw new IllegalStateException("Lost active world MSAA attachment");
+            try (var gpuTiming = VulkanGpuProfiler.scope("MSAA.resolve")) { resolveColor(msaaTarget, mainTarget); }
+            resolvedSamples = msaaTargetSamples;
+            RenderingHealth.samples(resolvedSamples);
+            if (config.mode == AntiAliasingMode.MSAA)
+                RenderingHealth.success(config.mode, mainTarget.width, mainTarget.height);
         } catch (RuntimeException exception) {
-            int requestedSamples = MsaaSampleLevel.clamp(config.sceneSamples()).samples();
-            disableAfterFailure(
-                    "Disabling Vulkan MSAA scene rendering for the current configuration after a resolve failure",
-                    exception,
-                    mainTarget == null ? -1 : mainTarget.width,
-                    mainTarget == null ? -1 : mainTarget.height,
-                    mainTarget != null && mainTarget.useDepth,
-                    requestedSamples
-            );
+            // A setup failure can leave vanilla rendering intact. Here the only fresh scene
+            // is multisampled. Continuing would feed last frame's pixels to the next pass.
+            RenderingHealth.failure(config.mode, exception.getMessage());
+            throw exception;
         } finally {
             clearFrameState();
         }
@@ -271,6 +266,9 @@ public final class VulkanSceneMsaaController {
                 reportSampleFallback(requestedSamples, samples, supportedSamples, lastFailure);
                 return;
             } catch (RuntimeException exception) {
+                if (!VulkanFailures.retryWithFewerSamples(exception)) throw exception;
+                // Unsupported sample counts are filtered before allocation. Retrying other
+                // backend errors (notably a lost device) cannot free any memory.
                 lastFailure = exception;
                 MetricsDiagnostics.warnOnce(
                         "vulkan.msaa.allocation-failure." + width + "x" + height + "." + useDepth + "." + samples,
@@ -330,7 +328,7 @@ public final class VulkanSceneMsaaController {
         if (msaaTarget == null || msaaTarget.useDepth != useDepth || msaaTargetSamples != samples) {
             destroyResources();
             VulkanMsaaState.withTextureSampleCount(samples, () -> {
-                msaaTarget = new TextureTarget(TARGET_LABEL, width, height, true, GpuFormat.RGBA8_UNORM);
+                msaaTarget = new OwnedTextureTarget(TARGET_LABEL, width, height, true, GpuFormat.RGBA8_UNORM);
                 return null;
             });
             msaaTargetSamples = samples;
@@ -426,7 +424,7 @@ public final class VulkanSceneMsaaController {
                     resolveRegion
             );
             resolvedBarrier(commandBuffer, stack, sourceVulkanTexture, targetVulkanTexture);
-            int endResult = VK12.vkEndCommandBuffer(commandBuffer);
+            int endResult = VulkanFailures.checkDevice(VK12.vkEndCommandBuffer(commandBuffer));
             if (endResult != VK12.VK_SUCCESS) throw new IllegalStateException("Cannot end MSAA color resolve command buffer: " + endResult);
             encoder.execute(commandBuffer);
         }
@@ -524,7 +522,7 @@ public final class VulkanSceneMsaaController {
         KHRSynchronization2.vkCmdPipelineBarrier2KHR(commandBuffer, dependencyInfo);
     }
 
-    private static VulkanDevice vulkanDevice() {
+    static VulkanDevice vulkanDevice() {
         GpuDevice device = RenderSystem.getDevice();
         GpuDeviceBackend backend = ((GpuDeviceAccessor) device).saltsAntiAliasing$backend();
         if (backend instanceof VulkanDevice vulkanDevice) {
@@ -550,6 +548,8 @@ public final class VulkanSceneMsaaController {
             boolean useDepth,
             int requestedSamples
     ) {
+        VulkanFailures.requireRecoverable(exception);
+        RenderingHealth.failure(AntiAliasingMode.MSAA, exception.getMessage());
         disabledAfterFailure = true;
         failedWidth = width;
         failedHeight = height;
@@ -604,6 +604,11 @@ public final class VulkanSceneMsaaController {
         allocationRequestedSamples = 0;
     }
 
+    void releaseAfterIdle() {
+        clearFrameState();
+        destroyResources();
+    }
+
     private void destroyResources() {
         if (msaaTarget != null) {
             MetricsDiagnostics.info(
@@ -623,7 +628,7 @@ public final class VulkanSceneMsaaController {
         allocationRequestedSamples = 0;
     }
 
-    private void clearFrameState() {
+    void clearFrameState() {
         active = false;
         mainTarget = null;
         VulkanMsaaState.endScene();

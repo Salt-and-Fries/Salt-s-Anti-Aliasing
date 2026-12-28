@@ -27,56 +27,46 @@ import org.betterLostItems.salts_anti_aliasing.client.metrics.MetricsDiagnostics
 import org.betterLostItems.salts_anti_aliasing.client.metrics.PerformanceMetricsRecorder;
 import org.betterLostItems.salts_anti_aliasing.client.render.api.RenderBackend;
 import org.betterLostItems.salts_anti_aliasing.client.render.api.RenderBackendType;
-import org.betterLostItems.salts_anti_aliasing.client.render.api.RenderCapability;
+import static org.betterLostItems.salts_anti_aliasing.client.render.common.ModernCapabilities.requiredCapabilities;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanRenderBackend;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneDlssController;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneFsrController;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneMsaaController;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanScenePostProcessor;
+import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanHandAaController;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneScaleController;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.dlss.DlssRuntime;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.dlss.DlssRuntimeStatus;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.fsr.FsrRuntime;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.fsr.FsrRuntimeStatus;
 
-import java.util.EnumSet;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Coordinates the shared anti-aliasing state machine for the Fabric 26.2 Vulkan renderer.
  */
-public final class RenderRuntime {
-    private final ConfigManager configManager;
+public final class RenderRuntime extends SettingsControls {
     private final RenderBackend backend;
-    private final PassManager passManager;
-    private final RenderPipelinePlanner planner;
     private final ScenePostProcessor scenePostProcessor;
     private final EdgeDebugAnalyzer edgeDebugAnalyzer;
     private final PerformanceMetricsRecorder performanceMetricsRecorder;
-    private PipelinePlan currentPlan;
     private boolean rebuildPipelineWhenBackendReady;
 
     private RenderRuntime(
             ConfigManager configManager,
             RenderBackend backend,
-            PassManager passManager,
-            RenderPipelinePlanner planner,
             ScenePostProcessor scenePostProcessor,
             EdgeDebugAnalyzer edgeDebugAnalyzer,
             PerformanceMetricsRecorder performanceMetricsRecorder
     ) {
-        this.configManager = configManager;
+        super(configManager);
         this.backend = backend;
-        this.passManager = passManager;
-        this.planner = planner;
         this.scenePostProcessor = scenePostProcessor;
         this.edgeDebugAnalyzer = edgeDebugAnalyzer;
         this.performanceMetricsRecorder = performanceMetricsRecorder;
-        this.currentPlan = new PipelinePlan(backend.type(), backend.declaredTargets(), passManager.passes());
     }
 
     /**
@@ -87,11 +77,11 @@ public final class RenderRuntime {
         configManager.load();
         PerformanceMetricsRecorder performanceMetricsRecorder = new PerformanceMetricsRecorder(
                 configManager::recordMetricsEnabled,
-                configManager::mode,
+                () -> RenderingHealth.lastFrame().effective(),
                 configManager::snapshot
         );
         MetricsDiagnostics.recordEnvironment();
-        MetricsDiagnostics.info(
+        if (MetricsDiagnostics.enabled()) MetricsDiagnostics.info(
                 "configuration",
                 "configuration_loaded",
                 "configuration", MetricsDiagnostics.configSnapshot(configManager.snapshot())
@@ -105,13 +95,10 @@ public final class RenderRuntime {
         RenderRuntime runtime = new RenderRuntime(
                 configManager,
                 backend,
-                new PassManager(),
-                new RenderPipelinePlanner(),
                 new VulkanScenePostProcessor(edgeDebugAnalyzer),
                 edgeDebugAnalyzer,
                 performanceMetricsRecorder
         );
-        runtime.ensureActiveModeSupported();
         runtime.rebuildPipeline();
         return runtime;
     }
@@ -131,22 +118,27 @@ public final class RenderRuntime {
     }
 
     /** Sliders preview live; the containing screen commits once on close. */
-    public void editTuning(Consumer<RenderTuning> editor) { configManager.editLive(config -> editor.accept(config.tuning)); }
-    public void saveSettings() { configManager.save(); }
     public void editSettings(Consumer<AntiAliasingConfig> editor) { configManager.edit(editor); rebuildPipeline(); }
     public void editSettingsLive(Consumer<AntiAliasingConfig> editor) { configManager.editLive(editor); }
 
     private volatile boolean retryRequested;
 
-    public void retryRendering() { retryRequested=true; }
+    public void retryRendering() {
+        FsrRuntime.instance().retryFrameGeneration();
+        retryRequested = true;
+    }
 
     public String allocationStatusText() {
-        return String.format(java.util.Locale.ROOT,"AA scene targets: %.1f MiB (estimate)",
-                org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanOwnedTargetMemory.totalBytes()/1048576.0);
+        var result = RenderingHealth.lastFrame();
+        var estimate = org.betterLostItems.salts_anti_aliasing.client.config.SceneBudget.estimate(
+                configSnapshot(), result.outputWidth(), result.outputHeight());
+        return String.format(java.util.Locale.ROOT, "AA targets %.1f MiB / %s",
+                org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanOwnedTargetMemory.totalBytes()/1048576.0,
+                estimate.describe());
     }
     public String frameGenerationStatusText() {
         FsrRuntime f=FsrRuntime.instance();
-        return "Game frames: "+f.renderedPresentCount()+" / display presents: "+f.frameGenerationPresentCount();
+        return "Game frames: "+f.renderedPresentCount()+" / accepted presents: "+f.frameGenerationPresentCount();
     }
 
     public String dlssMemoryStatusText() {
@@ -187,44 +179,14 @@ public final class RenderRuntime {
     }
 
     public void resetMethodSettings() {
-        configManager.edit(c->{
-            var defaults=new AntiAliasingConfig();
-            c.sharpenStrength=defaults.sharpenStrength;
-            c.tuning.sharpener=defaults.tuning.sharpener;c.tuning.sharpenLimit=defaults.tuning.sharpenLimit;
-            c.tuning.debugView=RenderTuning.DebugView.NONE;c.debugViewsEnabled=false;
-            for(var setting:org.betterLostItems.salts_anti_aliasing.client.config.NumericTuningSetting.forMode(c.mode,true))
-                setting.reset(c.tuning,defaults.tuning);
-            switch(c.mode){
-                case MSAA -> {c.msaaSampleLevel=defaults.msaaSampleLevel;c.msaaAlphaToCoverage=defaults.msaaAlphaToCoverage;}
-                case SSAA -> {c.ssaaScaleLevel=defaults.ssaaScaleLevel;c.tuning.ssaaFilter=defaults.tuning.ssaaFilter;c.tuning.ssaaLinearLight=defaults.tuning.ssaaLinearLight;}
-                case SMAA -> c.tuning.smaaQuality=defaults.tuning.smaaQuality;
-                case NIS_UPSCALE,FSR1_UPSCALE -> {c.nisUpscaleQualityPreset=defaults.nisUpscaleQualityPreset;}
-                case TAA -> {c.tuning.taaHistoryFilter=defaults.tuning.taaHistoryFilter;c.tuning.taaJitterPhases=defaults.tuning.taaJitterPhases;}
-                case SGSR1_UPSCALE -> {
-                    c.sgsr1QualityPreset=defaults.sgsr1QualityPreset;
-                    c.tuning.sgsr1EdgeDirection=defaults.tuning.sgsr1EdgeDirection;
-                }
-                case SGSR2_SUPER_RESOLUTION -> c.sgsr2QualityPreset=defaults.sgsr2QualityPreset;
-                case XESS_SUPER_RESOLUTION -> c.xessQualityPreset=defaults.xessQualityPreset;
-                case DLSS_SUPER_RESOLUTION -> {c.dlssQualityPreset=defaults.dlssQualityPreset;c.tuning.dlssModel=defaults.tuning.dlssModel;c.tuning.dlssColorInput=defaults.tuning.dlssColorInput;}
-                case FSR2_SUPER_RESOLUTION,FSR3_SUPER_RESOLUTION,FSR3_SUPER_RESOLUTION_FRAME_GENERATION -> c.fsrQualityPreset=defaults.fsrQualityPreset;
-                default -> {}
-            }
-            if(c.mode.usesHistoryBuffers()) {c.tuning.entityMotion=true;c.tuning.motionVertexBudget=defaults.tuning.motionVertexBudget;}
-            if(c.mode==AntiAliasingMode.DLSS_SUPER_RESOLUTION || c.mode.usesXessQualityControl() || c.mode.usesSgsr2QualityControl() || c.mode.usesFsrQualityControl() || c.mode.usesSpatialUpscaleQualityControl()) {
-                c.tuning.upscalerHandAa=defaults.tuning.upscalerHandAa;
-                c.tuning.upscalerHandAlphaToCoverage=defaults.tuning.upscalerHandAlphaToCoverage;
-                c.tuning.mipBiasMode=defaults.tuning.mipBiasMode;c.tuning.mipBias=defaults.tuning.mipBias;c.tuning.mipBiasOffset=defaults.tuning.mipBiasOffset;
-            }
-            if (c.mode.usesSpatialUpscaleQualityControl()) c.tuning.resetSpatialAa(defaults.tuning);
-        });
-        rebuildPipeline();retryRendering();
+        editSettings(org.betterLostItems.salts_anti_aliasing.client.config.MethodSettings::reset);
+        retryRendering();
     }
 
     public void resetAllSettings() {
-        AntiAliasingMode previous=activeMode();
-        configManager.resetControls();rebuildPipeline();
-        reconfigureSurfaceForFrameGenerationChange(previous,activeMode());retryRendering();
+        configManager.resetControls();
+        rebuildPipeline();
+        retryRendering();
     }
 
     /**
@@ -246,13 +208,15 @@ public final class RenderRuntime {
         if (!canUseAntiAliasing()) {
             return false;
         }
-        AntiAliasingConfig config = effectiveConfigSnapshot();
-        return switch (config.mode) {
-            case TAA -> scenePostProcessor.isTemporalResolveAvailable();
-            case NIS_UPSCALE, FSR1_UPSCALE -> config.usesTaa()
-                    && VulkanSceneScaleController.instance().overrideMainTarget() != null;
-            case SGSR1_UPSCALE -> config.usesTaa()
-                    && VulkanSceneSgsrController.instance().overrideMainTarget() != null;
+        AntiAliasingConfig config = configForRenderFrame();
+        if (config.mode == AntiAliasingMode.TAA) return scenePostProcessor.isTemporalResolveAvailable();
+        return (config.usesTaa() || config.mode.usesHistoryBuffers()) && hasReconstructionTarget(config.mode);
+    }
+
+    private static boolean hasReconstructionTarget(AntiAliasingMode mode) {
+        return switch (mode) {
+            case NIS_UPSCALE, FSR1_UPSCALE -> VulkanSceneScaleController.instance().overrideMainTarget() != null;
+            case SGSR1_UPSCALE -> VulkanSceneSgsrController.instance().overrideMainTarget() != null;
             case XESS_SUPER_RESOLUTION -> VulkanSceneXessController.instance().overrideMainTarget() != null;
             case SGSR2_SUPER_RESOLUTION -> VulkanSceneSgsrController.instance().overrideMainTarget() != null;
             case DLSS_SUPER_RESOLUTION -> VulkanSceneDlssController.instance().overrideMainTarget() != null;
@@ -353,102 +317,15 @@ public final class RenderRuntime {
         configManager.edit(config -> {config.mode = clampedMode;config.tuning.debugView=RenderTuning.DebugView.NONE;config.debugViewsEnabled=false;});
         edgeDebugAnalyzer.reset(clampedMode);
         rebuildPipeline();
-        reconfigureSurfaceForFrameGenerationChange(previousMode, clampedMode);
         return activeMode();
-    }
-
-    public float sharpenStrength() {
-        return configManager.snapshot().sharpenStrength;
-    }
-
-    public float setSharpenStrength(float sharpenStrength) {
-        boolean previouslyEnabled = this.sharpenStrength() > 0.0f;
-        configManager.edit(config -> config.sharpenStrength = sharpenStrength);
-        float sanitizedStrength = this.sharpenStrength();
-        if (previouslyEnabled != (sanitizedStrength > 0.0f)) {
-            rebuildPipeline();
-        }
-        return sanitizedStrength;
     }
 
     public List<MsaaSampleLevel> spatialSamples() {
         return canUseAntiAliasing() ? RenderTuning.spatialSamples(VulkanSceneMsaaController.spatialSampleMask()) : List.of();
     }
 
-    public MsaaSampleLevel msaaSampleLevel() {
-        return configManager.snapshot().msaaSampleLevel;
-    }
-
-    public MsaaSampleLevel setMsaaSampleLevel(MsaaSampleLevel sampleLevel) {
-        configManager.edit(config -> config.msaaSampleLevel = sampleLevel);
-        return msaaSampleLevel();
-    }
-
-    public boolean msaaAlphaToCoverage() {
-        return configManager.snapshot().msaaAlphaToCoverage;
-    }
-
-    public boolean setMsaaAlphaToCoverage(boolean enabled) {
-        configManager.edit(config -> config.msaaAlphaToCoverage = enabled);
-        return msaaAlphaToCoverage();
-    }
-
-    public SsaaScaleLevel ssaaScaleLevel() {
-        return configManager.snapshot().ssaaScaleLevel;
-    }
-
-    public SsaaScaleLevel setSsaaScaleLevel(SsaaScaleLevel scaleLevel) {
-        configManager.edit(config -> config.ssaaScaleLevel = scaleLevel);
-        rebuildPipeline();
-        return ssaaScaleLevel();
-    }
-
-    public NisUpscaleQualityPreset upscaleQualityPreset() {
-        return configManager.snapshot().nisUpscaleQualityPreset;
-    }
-
-    public NisUpscaleQualityPreset setUpscaleQualityPreset(NisUpscaleQualityPreset preset) {
-        configManager.edit(config -> config.nisUpscaleQualityPreset = preset);
-        rebuildPipeline();
-        return upscaleQualityPreset();
-    }
-
-    public DlssQualityPreset dlssQualityPreset() {
-        return configManager.snapshot().dlssQualityPreset;
-    }
-
-    public DlssQualityPreset setDlssQualityPreset(DlssQualityPreset preset) {
-        configManager.edit(config -> config.dlssQualityPreset = preset);
-        rebuildPipeline();
-        return dlssQualityPreset();
-    }
-
     public DlssRuntimeStatus dlssRuntimeStatus() {
         return DlssRuntime.instance().status();
-    }
-
-    public SgsrQualityPreset sgsrQualityPreset() {
-        var config=configManager.snapshot(); return config.mode.usesSgsr2QualityControl() ? config.sgsr2QualityPreset : config.sgsr1QualityPreset;
-    }
-    public SgsrQualityPreset setSgsrQualityPreset(SgsrQualityPreset quality) {
-        configManager.edit(config -> {if(config.mode.usesSgsr2QualityControl()) config.sgsr2QualityPreset=quality;else config.sgsr1QualityPreset=quality;});
-        rebuildPipeline(); return sgsrQualityPreset();
-    }
-
-    public XessQualityPreset xessQualityPreset() { return configManager.snapshot().xessQualityPreset; }
-    public XessQualityPreset setXessQualityPreset(XessQualityPreset preset) {
-        configManager.edit(config -> config.xessQualityPreset = preset);
-        rebuildPipeline(); return xessQualityPreset();
-    }
-
-    public FsrQualityPreset fsrQualityPreset() {
-        return configManager.snapshot().fsrQualityPreset;
-    }
-
-    public FsrQualityPreset setFsrQualityPreset(FsrQualityPreset preset) {
-        configManager.edit(config -> config.fsrQualityPreset = preset);
-        rebuildPipeline();
-        return fsrQualityPreset();
     }
 
     public FsrRuntimeStatus fsrRuntimeStatus() {
@@ -464,7 +341,8 @@ public final class RenderRuntime {
     }
 
     public String describePlan() {
-        return backendName() + " -> " + passManager.orderedPassIds();
+        var outcome = RenderingHealth.lastFrame();
+        return backendName() + " / " + RenderingHealth.describe(activeMode()) + " / frame " + outcome.generation();
     }
 
     public boolean debugViewsEnabled() {
@@ -472,7 +350,10 @@ public final class RenderRuntime {
     }
 
     public boolean toggleDebugViews() {
-        configManager.edit(config -> config.debugViewsEnabled = !config.debugViewsEnabled);
+        configManager.edit(config -> {
+            config.debugViewsEnabled = !config.debugViewsEnabled;
+            config.tuning.debugView = config.debugViewsEnabled ? RenderTuning.DebugView.EDGES : RenderTuning.DebugView.NONE;
+        });
         boolean enabled = configManager.snapshot().debugViewsEnabled;
         if (!enabled) {
             edgeDebugAnalyzer.reset(activeMode());
@@ -491,18 +372,34 @@ public final class RenderRuntime {
             return;
         }
 
-        AntiAliasingConfig config = effectiveConfigSnapshot();
+        AntiAliasingConfig config = configForRenderFrame();
         scenePostProcessor.applyFinalEffects(gameRenderer, config);
         VulkanSceneFsrController.instance().captureFrameGenerationHudlessColor();
+    }
+
+    private AntiAliasingConfig renderFrameConfig;
+
+    public AntiAliasingConfig configForRenderFrame() {
+        return renderFrameConfig == null ? effectiveConfigSnapshot() : renderFrameConfig;
+    }
+
+    public void finishRenderFrame() {
+        RenderingHealth.finish();
+        renderFrameConfig = null;
     }
 
     private boolean frameGenerationPostEffectsApplied;
 
     /** Finish the FG world input before native-resolution hand color is drawn over it. */
     public void beforeHandRendering(GameRenderer renderer) {
-        if (!effectiveConfigSnapshot().mode.usesFsrFrameGeneration()) return;
+        if (!configForRenderFrame().mode.usesFsrFrameGeneration()) return;
         applyScenePostProcessing(renderer);
         frameGenerationPostEffectsApplied = true;
+    }
+
+    public void releasePostEffects() {
+        scenePostProcessor.release();
+        renderFrameConfig = null;
     }
 
     public void maintainWithoutWorld(GameRenderer renderer) {
@@ -517,6 +414,8 @@ public final class RenderRuntime {
         VulkanSceneFsrController.instance().beginSceneRendering(renderer,inactive);
         org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneTemporalController.instance().resetForInactiveMode();
         org.betterLostItems.salts_anti_aliasing.client.render.vulkan.EntityMotionGeometry.beginFrame(inactive);
+        org.betterLostItems.salts_anti_aliasing.client.render.vulkan.ParticleMotionGeometry.clear();
+        RenderingHealth.clear();
         scenePostProcessor.maintain(inactive);
     }
 
@@ -565,35 +464,47 @@ public final class RenderRuntime {
     public void beginSceneRendering(GameRenderer gameRenderer) {
         frameGenerationPostEffectsApplied = false;
         rebuildPipelineIfBackendReady();
-        AntiAliasingConfig config = effectiveConfigSnapshot();
+        var output = gameRenderer.mainRenderTarget();
+        AntiAliasingConfig config = renderFrameConfig = configManager.snapshot();
+        var decision = FrameDecision.resolve(config, output.width, output.height, this::executable);
+        decision.applyTo(config);
         if (retryRequested) {
             retryRequested=false;
             scenePostProcessor.retry();
             VulkanSceneScaleController.instance().retry();
             VulkanSceneDlssController.instance().retry();
-        VulkanSceneXessController.instance().retry();
-        VulkanSceneSgsrController.instance().retry();
+            VulkanSceneXessController.instance().retry();
+            VulkanSceneSgsrController.instance().retry();
             VulkanSceneFsrController.instance().retry();
             VulkanSceneMsaaController.instance().retry();
             RenderingHealth.clear();
         }
         org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanGpuProfiler.beginFrame();
+        RenderingHealth.begin(decision);
         scenePostProcessor.maintain(config);
-        org.betterLostItems.salts_anti_aliasing.client.render.vulkan.EntityMotionGeometry.beginFrame(config);
         VulkanSceneDlssController.instance().beginSceneRendering(gameRenderer, config);
         VulkanSceneXessController.instance().beginSceneRendering(gameRenderer, config);
         VulkanSceneSgsrController.instance().beginSceneRendering(gameRenderer, config);
         VulkanSceneFsrController.instance().beginSceneRendering(gameRenderer, config);
         VulkanSceneScaleController.instance().beginSceneRendering(gameRenderer, config);
+        if (config.mode.usesDedicatedUpscalePass() && !hasReconstructionTarget(config.mode)) {
+            // Only this frame's copy is changed. No pre-AA, terrain bias, hand MSAA or motion
+            // capture should survive a provider that could not acquire a world target.
+            RenderingHealth.unavailable(config.mode);
+            config.mode = AntiAliasingMode.OFF;
+            VulkanHandAaController.instance().maintain(config);
+        }
         // Nested MSAA must resolve into the scaled scene before the upscaler reads it.
         VulkanSceneMsaaController.instance().beginSceneRendering(gameRenderer, config);
+        org.betterLostItems.salts_anti_aliasing.client.render.vulkan.EntityMotionGeometry.beginFrame(
+                config, decision.temporal() && isTemporalRenderingActive());
     }
 
     public void endSceneRendering(GameRenderer gameRenderer) {
         org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanTextureDetail.endScene();
         org.betterLostItems.salts_anti_aliasing.client.render.vulkan.EntityMotionGeometry.endWorldCapture();
         rebuildPipelineIfBackendReady();
-        AntiAliasingConfig config = effectiveConfigSnapshot();
+        AntiAliasingConfig config = configForRenderFrame();
         VulkanSceneMsaaController.instance().endSceneRendering(gameRenderer, config);
         VulkanSceneDlssController.instance().endSceneRendering(gameRenderer, config);
         VulkanSceneXessController.instance().endSceneRendering(gameRenderer, config);
@@ -617,60 +528,41 @@ public final class RenderRuntime {
     }
 
     /**
-     * Recomputes the backend-neutral pass plan after a mode or quality setting changes.
+     * Reconciles device and presentation state without changing saved preferences.
      */
     public void rebuildPipeline() {
-        AntiAliasingConfig effectiveConfig = effectiveConfigSnapshot();
+        // Configure from the persistent request. A per-frame fallback must not cancel
+        // the request and thereby clear a proxy rejection on the very next rebuild.
+        AntiAliasingConfig desired = configManager.snapshot();
         boolean previousFrameGenerationRequest = FsrRuntime.instance().isFrameGenerationSwapchainRequested();
-        DlssRuntime.instance().configure(effectiveConfig);
-        FsrRuntime.instance().configure(effectiveConfig);
+        DlssRuntime.instance().configure(desired);
+        FsrRuntime.instance().configure(desired);
         boolean frameGenerationSurfaceReconfigurationRequested = FsrRuntime.instance()
                 .consumeFrameGenerationSurfaceReconfigurationRequested();
-        if ((previousFrameGenerationRequest != effectiveConfig.mode.usesFsrFrameGeneration()
+        if ((previousFrameGenerationRequest != desired.mode.usesFsrFrameGeneration()
                 || frameGenerationSurfaceReconfigurationRequested) && canUseAntiAliasing()) {
             Minecraft.getInstance().invalidateSurfaceConfiguration();
         }
-        currentPlan = planner.plan(backend, effectiveConfig);
-        passManager.replaceAll(currentPlan.passes());
-        backend.declareTargets(currentPlan.targets());
-        SaltsAntiAliasing.LOGGER.info(
-                "Configured {} backend with passes {} and {} targets",
-                backend.type().displayName(),
-                passManager.orderedPassIds(),
-                currentPlan.targets().size()
-        );
-        MetricsDiagnostics.info(
-                "pipeline",
-                "pipeline_configured",
-                "backend", backend.type(),
-                "backendAvailable", backend.isAvailable(),
-                "capabilities", backend.capabilities(),
-                "effectiveConfiguration", MetricsDiagnostics.configSnapshot(effectiveConfig),
-                "passes", describePasses(currentPlan),
-                "targets", describeTargets(currentPlan)
-        );
+        if (MetricsDiagnostics.enabled()) MetricsDiagnostics.info("pipeline", "pipeline_configured",
+                "backend", backend.type(), "capabilities", backend.capabilities(),
+                "requested", desired.mode, "effective", effectiveConfigSnapshot().mode);
     }
 
-    /** Rendering uses a native scene while a selected DLSS method awaits setup or restart. */
-    public AntiAliasingConfig effectiveConfigSnapshot() {
-        AntiAliasingConfig config = configManager.snapshot();
-        if ((config.mode == AntiAliasingMode.DLSS_SUPER_RESOLUTION || config.mode.usesXessQualityControl()) && !canConfigureMode(config.mode)) {
-            config.mode = AntiAliasingMode.OFF;
-            config.sharpenStrength = 0.0f;
-            config.debugViewsEnabled = false;
-            config.tuning.debugView = RenderTuning.DebugView.NONE;
-        } else if (!canUseAntiAliasing()) {
-            config.mode = AntiAliasingMode.OFF;
-        } else {
-            config.mode = resolveSupportedMode(config.mode);
-        }
+    private boolean executable(AntiAliasingMode mode) {
+        // SDK capability makes the option selectable. Only a live proxy can deliver it.
+        // Keep FSR3 reconstruction active during surface creation and explicit retries.
+        return canUseAntiAliasing() && isModeSupported(mode)
+                && (!mode.usesFsrFrameGeneration() || FsrRuntime.instance().isFrameGenerationSwapchainActive());
+    }
 
-        return config;
+    public AntiAliasingConfig effectiveConfigSnapshot() {
+        var snapshot = configManager.snapshot();
+        FrameDecision.resolve(snapshot, 0, 0, this::executable).applyTo(snapshot);
+        return snapshot;
     }
 
     private void rebuildPipelineIfBackendReady() {
         if (FsrRuntime.instance().consumeFrameGenerationSwapchainAvailabilityChanged()) {
-            ensureActiveModeSupported();
             rebuildPipelineWhenBackendReady = true;
         }
         if (rebuildPipelineWhenBackendReady && canUseAntiAliasing()) {
@@ -712,79 +604,6 @@ public final class RenderRuntime {
         };
     }
 
-    private static Set<RenderCapability> requiredCapabilities(AntiAliasingMode mode) {
-        return switch (mode) {
-            case OFF, NIS_SHARPEN -> Set.of();
-            case FXAA, SMAA, SMAA_NIS_SHARPEN -> EnumSet.of(RenderCapability.POST_PROCESSING);
-            case MSAA -> EnumSet.of(RenderCapability.MULTISAMPLE_AA);
-            case SSAA -> EnumSet.of(RenderCapability.INTERNAL_RESOLUTION);
-            case SGSR1_UPSCALE, NIS_UPSCALE, FSR1_UPSCALE, FSR1_RCAS -> EnumSet.of(
-                    RenderCapability.INTERNAL_RESOLUTION,
-                    RenderCapability.SPATIAL_UPSCALING
-            );
-            case SGSR2_SUPER_RESOLUTION -> EnumSet.of(RenderCapability.INTERNAL_RESOLUTION,
-                    RenderCapability.SPATIAL_UPSCALING,RenderCapability.TEMPORAL_AA);
-            case XESS_SUPER_RESOLUTION -> EnumSet.of(RenderCapability.INTERNAL_RESOLUTION,
-                    RenderCapability.SPATIAL_UPSCALING, RenderCapability.TEMPORAL_AA, RenderCapability.XESS_UPSCALING);
-            case DLSS_SUPER_RESOLUTION -> EnumSet.of(
-                    RenderCapability.INTERNAL_RESOLUTION,
-                    RenderCapability.SPATIAL_UPSCALING,
-                    RenderCapability.TEMPORAL_AA,
-                    RenderCapability.VENDOR_UPSCALING
-            );
-            case FSR2_SUPER_RESOLUTION, FSR3_SUPER_RESOLUTION -> EnumSet.of(
-                    RenderCapability.INTERNAL_RESOLUTION,
-                    RenderCapability.SPATIAL_UPSCALING,
-                    RenderCapability.TEMPORAL_AA,
-                    RenderCapability.FSR_UPSCALING
-            );
-            case FSR3_SUPER_RESOLUTION_FRAME_GENERATION -> EnumSet.of(
-                    RenderCapability.INTERNAL_RESOLUTION,
-                    RenderCapability.SPATIAL_UPSCALING,
-                    RenderCapability.TEMPORAL_AA,
-                    RenderCapability.FSR_UPSCALING,
-                    RenderCapability.FSR_FRAME_GENERATION
-            );
-            case TAA -> EnumSet.of(RenderCapability.POST_PROCESSING, RenderCapability.TEMPORAL_AA);
-        };
-    }
-
-    private void ensureActiveModeSupported() {
-        AntiAliasingMode previousMode = activeMode();
-        AntiAliasingMode supportedMode = resolveSupportedMode(AntiAliasingMode.clampImplemented(activeMode()));
-        if (supportedMode != activeMode()) {
-            MetricsDiagnostics.warn(
-                    "runtime",
-                    "active_mode_fallback",
-                    "requestedMode", previousMode,
-                    "fallbackMode", supportedMode,
-                    "availableCapabilities", backend.capabilities(),
-                    "requiredCapabilities", requiredCapabilities(previousMode),
-                    "dlssStatus", DlssRuntime.instance().status(),
-                    "fsrStatus", FsrRuntime.instance().status()
-            );
-            configManager.edit(config -> config.mode = supportedMode);
-            edgeDebugAnalyzer.reset(supportedMode);
-            reconfigureSurfaceForFrameGenerationChange(previousMode, supportedMode);
-        }
-    }
-
-    private static void reconfigureSurfaceForFrameGenerationChange(
-            AntiAliasingMode previousMode,
-            AntiAliasingMode newMode
-    ) {
-        if (previousMode.usesFsrFrameGeneration() != newMode.usesFsrFrameGeneration()) {
-            MetricsDiagnostics.info(
-                    "vulkan.surface",
-                    "surface_reconfiguration_requested",
-                    "previousMode", previousMode,
-                    "newMode", newMode,
-                    "reason", "FSR frame-generation ownership changed"
-            );
-            Minecraft.getInstance().invalidateSurfaceConfiguration();
-        }
-    }
-
     private static void recordGpuContext(RenderBackend backend) {
         try {
             GpuDevice device = RenderSystem.tryGetDevice();
@@ -813,31 +632,4 @@ public final class RenderRuntime {
         }
     }
 
-    private static List<Map<String, Object>> describePasses(PipelinePlan plan) {
-        List<Map<String, Object>> passes = new ArrayList<>();
-        plan.passes().forEach(pass -> {
-            Map<String, Object> details = new LinkedHashMap<>();
-            details.put("id", pass.id());
-            details.put("requiredCapabilities", pass.requiredCapabilities());
-            details.put("readTargets", pass.readTargets());
-            details.put("writeTargets", pass.writeTargets());
-            passes.add(details);
-        });
-        return passes;
-    }
-
-    private static List<Map<String, Object>> describeTargets(PipelinePlan plan) {
-        List<Map<String, Object>> targets = new ArrayList<>();
-        plan.targets().forEach(target -> {
-            Map<String, Object> details = new LinkedHashMap<>();
-            details.put("id", target.id());
-            details.put("type", target.type());
-            details.put("format", target.format());
-            details.put("sizing", target.sizing());
-            details.put("scale", target.scale());
-            details.put("persistentAcrossFrames", target.persistentAcrossFrames());
-            targets.add(details);
-        });
-        return targets;
-    }
 }

@@ -18,7 +18,13 @@ import java.util.Optional;
 
 /** Selects immutable source variants before 26.2 validates attachment formats and binds them. */
 @Mixin(RenderPass.class)
-public abstract class RenderPassPipelineMixin {
+public abstract class RenderPassPipelineMixin implements PassSampleCount {
+    @org.spongepowered.asm.mixin.Unique private int saltsAntiAliasing$samples = 1;
+
+    @Override public void saltsAntiAliasing$setSamples(int samples) {
+        saltsAntiAliasing$samples = samples;
+    }
+
     @Shadow @Final private GpuDeviceBackend device;
     @Shadow @Final private List<RenderPassDescriptor.Attachment<Optional<Vector4fc>>> colorAttachments;
 
@@ -27,9 +33,8 @@ public abstract class RenderPassPipelineMixin {
         if (!(device instanceof VulkanDevice)) return pipeline;
         pipeline = VulkanAttachmentPipelineVariants.select(pipeline, colorAttachments);
         pipeline = VulkanTextureDetail.select(pipeline);
-        int samples = VulkanMsaaCompatibility.commonAttachmentSampleCount(colorAttachments.stream()
-                .filter(attachment -> attachment != null && attachment.textureView() != null)
-                .mapToInt(attachment -> VulkanMsaaState.sampleCount(attachment.textureView())).toArray());
+        int samples = saltsAntiAliasing$samples;
+        if (samples <= 1) return pipeline;
         return VulkanMsaaPipelineVariants.variant(pipeline, samples,
                 VulkanMsaaPipelineVariants.usesAlphaToCoverage(pipeline, samples,
                         VulkanMsaaState.currentSceneAlphaToCoverage()), VulkanMsaaState.currentHandRendering());

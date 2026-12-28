@@ -91,9 +91,7 @@ public final class VulkanImageResource implements AutoCloseable {
             int usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                     | ((aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0 ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
             if (samples == 1 && (aspect & VK_IMAGE_ASPECT_DEPTH_BIT) == 0) {
-                var properties = VkFormatProperties.calloc(stack);
-                vkGetPhysicalDeviceFormatProperties(context.device().getPhysicalDevice(), format, properties);
-                if ((properties.optimalTilingFeatures() & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0) usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+                if ((context.formatFeatures(format) & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0) usage |= VK_IMAGE_USAGE_STORAGE_BIT;
             }
             var info = VkImageCreateInfo.calloc(stack).sType$Default().imageType(VK_IMAGE_TYPE_2D)
                     .format(format).mipLevels(1).arrayLayers(1).samples(samples)
@@ -104,20 +102,25 @@ public final class VulkanImageResource implements AutoCloseable {
             var allocationInfo = VmaAllocationCreateInfo.calloc(stack).usage(VMA_MEMORY_USAGE_GPU_ONLY);
             var image = stack.mallocLong(1); var allocation = stack.mallocPointer(1);
             VulkanContext.check(vmaCreateImage(context.allocator(), info, allocationInfo, image, allocation, null), "Create image");
+            long viewHandle = 0;
             try {
                 var viewInfo = VkImageViewCreateInfo.calloc(stack).sType$Default().image(image.get(0))
                         .viewType(VK_IMAGE_VIEW_TYPE_2D).format(format);
                 viewInfo.subresourceRange().aspectMask(aspect).baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
                 var view = stack.mallocLong(1);
                 VulkanContext.check(vkCreateImageView(context.device(), viewInfo, null, view), "Create image view");
-                return new VulkanImageResource(context, image.get(0), view.get(0), allocation.get(0),
+                viewHandle = view.get(0);
+                return new VulkanImageResource(context, image.get(0), viewHandle, allocation.get(0),
                         width, height, format, aspect, samples, VK_IMAGE_LAYOUT_UNDEFINED, null, null, usage, 1);
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {
+                if (viewHandle != 0) vkDestroyImageView(context.device(), viewHandle, null);
                 vmaDestroyImage(context.allocator(), image.get(0), allocation.get(0));
                 throw e;
             }
         }
     }
+
+    int formatFeatures() { return context.formatFeatures(format); }
 
     public int layout() { return ownerLayout == null ? layout : ownerLayout.getAsInt(); }
 

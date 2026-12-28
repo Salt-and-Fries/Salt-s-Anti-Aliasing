@@ -1,13 +1,6 @@
 package org.betterLostItems.salts_anti_aliasing.mixin.client;
 
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
-import com.mojang.blaze3d.pipeline.RenderTarget;
-import com.mojang.blaze3d.resource.ResourceHandle;
 import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
-import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
-import net.minecraft.client.renderer.state.level.LevelRenderState;
-import net.minecraft.util.profiling.ProfilerFiller;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneFsrController;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -27,19 +20,7 @@ public abstract class LevelRendererMixin {
                     target = "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;executeTranslucent()V"
             )
     )
-    private void saltsAntiAliasing$captureFsrOpaqueScene(
-            GpuBufferSlice fog,
-            LevelRenderState levelRenderState,
-            ProfilerFiller profiler,
-            ChunkSectionsToRender chunkSections,
-            ResourceHandle<RenderTarget> mainHandle,
-            FeatureRenderDispatcher.PreparedFrame preparedFrame,
-            ResourceHandle<RenderTarget> translucentHandle,
-            ResourceHandle<RenderTarget> itemEntityHandle,
-            ResourceHandle<RenderTarget> weatherHandle,
-            ResourceHandle<RenderTarget> particlesHandle,
-            CallbackInfo callbackInfo
-    ) {
+    private void saltsAntiAliasing$captureFsrOpaqueScene(CallbackInfo callbackInfo) {
         VulkanSceneFsrController.instance().captureOpaqueScene();
     }
 }

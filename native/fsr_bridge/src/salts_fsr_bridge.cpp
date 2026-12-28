@@ -1,5 +1,7 @@
 #include <jni.h>
 #include <chrono>
+#include <cmath>
+#include <stdexcept>
 #include <cstdlib>
 #include <cstdio>
 #include <filesystem>
@@ -30,6 +32,112 @@
 #endif
 
 namespace {
+struct DrainFailure : std::runtime_error { using std::runtime_error::runtime_error; };
+
+void throw_java(JNIEnv* env, const char* type, const char* message) {
+    if (!env->ExceptionCheck()) {
+        if (auto clazz = env->FindClass(type)) env->ThrowNew(clazz, message);
+    }
+}
+
+// No C++ exception may cross a JNI boundary. A completion failure must
+// stop the renderer, never trigger the normal recoverable fallback.
+template<class Result, class Operation> Result guarded(JNIEnv* env, Operation operation) {
+    try {
+        return operation();
+    } catch (const DrainFailure& e) {
+        throw_java(env, "org/betterLostItems/salts_anti_aliasing/client/render/vulkan/fsr/NativeDrainException", e.what());
+    } catch (const std::exception& e) {
+        throw_java(env, "java/lang/IllegalStateException", e.what());
+    } catch (...) {
+        throw_java(env, "java/lang/IllegalStateException", "Unknown FSR bridge failure");
+    }
+    return Result();
+}
+
+// One descriptor per frame. Negotiate every required field name and type once;
+// unused image views, opaque mask inputs and Java frame counters stay in Java.
+struct FrameFields {
+    jfieldID command_buffer{};
+    jfieldID fsr_version{};
+    jfieldID frame_generation{};
+    jfieldID input_color_image{};
+    jfieldID output_color_image{};
+    jfieldID depth_image{};
+    jfieldID motion_vector_image{};
+    jfieldID reactive_mask_image{};
+    jfieldID transparency_mask_image{};
+    jfieldID hudless_color_image{};
+    jfieldID render_width{};
+    jfieldID render_height{};
+    jfieldID output_width{};
+    jfieldID output_height{};
+    jfieldID jitter_x{};
+    jfieldID jitter_y{};
+    jfieldID reset_history{};
+    jfieldID motion_vector_scale_x{};
+    jfieldID motion_vector_scale_y{};
+    jfieldID sharpness{};
+    jfieldID frame_time_delta_ms{};
+    jfieldID camera_near{};
+    jfieldID camera_far{};
+    jfieldID camera_fov_y{};
+    jfieldID view_space_to_meters{};
+    jfieldID camera_position_x{};
+    jfieldID camera_position_y{};
+    jfieldID camera_position_z{};
+    jfieldID camera_up_x{};
+    jfieldID camera_up_y{};
+    jfieldID camera_up_z{};
+    jfieldID camera_right_x{};
+    jfieldID camera_right_y{};
+    jfieldID camera_right_z{};
+    jfieldID camera_forward_x{};
+    jfieldID camera_forward_y{};
+    jfieldID camera_forward_z{};
+
+    bool resolve(JNIEnv* env, jclass type) {
+        return (command_buffer = env->GetFieldID(type, "commandBuffer", "J")) &&
+               (fsr_version = env->GetFieldID(type, "fsrVersion", "I")) &&
+               (frame_generation = env->GetFieldID(type, "frameGeneration", "Z")) &&
+               (input_color_image = env->GetFieldID(type, "inputColorImage", "J")) &&
+               (output_color_image = env->GetFieldID(type, "outputColorImage", "J")) &&
+               (depth_image = env->GetFieldID(type, "depthImage", "J")) &&
+               (motion_vector_image = env->GetFieldID(type, "motionVectorImage", "J")) &&
+               (reactive_mask_image = env->GetFieldID(type, "reactiveMaskImage", "J")) &&
+               (transparency_mask_image = env->GetFieldID(type, "transparencyMaskImage", "J")) &&
+               (hudless_color_image = env->GetFieldID(type, "hudlessColorImage", "J")) &&
+               (render_width = env->GetFieldID(type, "renderWidth", "I")) &&
+               (render_height = env->GetFieldID(type, "renderHeight", "I")) &&
+               (output_width = env->GetFieldID(type, "outputWidth", "I")) &&
+               (output_height = env->GetFieldID(type, "outputHeight", "I")) &&
+               (jitter_x = env->GetFieldID(type, "jitterX", "F")) &&
+               (jitter_y = env->GetFieldID(type, "jitterY", "F")) &&
+               (reset_history = env->GetFieldID(type, "resetHistory", "Z")) &&
+               (motion_vector_scale_x = env->GetFieldID(type, "motionVectorScaleX", "F")) &&
+               (motion_vector_scale_y = env->GetFieldID(type, "motionVectorScaleY", "F")) &&
+               (sharpness = env->GetFieldID(type, "sharpness", "F")) &&
+               (frame_time_delta_ms = env->GetFieldID(type, "frameTimeDeltaMs", "F")) &&
+               (camera_near = env->GetFieldID(type, "cameraNear", "F")) &&
+               (camera_far = env->GetFieldID(type, "cameraFar", "F")) &&
+               (camera_fov_y = env->GetFieldID(type, "cameraFovY", "F")) &&
+               (view_space_to_meters = env->GetFieldID(type, "viewSpaceToMeters", "F")) &&
+               (camera_position_x = env->GetFieldID(type, "cameraPositionX", "F")) &&
+               (camera_position_y = env->GetFieldID(type, "cameraPositionY", "F")) &&
+               (camera_position_z = env->GetFieldID(type, "cameraPositionZ", "F")) &&
+               (camera_up_x = env->GetFieldID(type, "cameraUpX", "F")) &&
+               (camera_up_y = env->GetFieldID(type, "cameraUpY", "F")) &&
+               (camera_up_z = env->GetFieldID(type, "cameraUpZ", "F")) &&
+               (camera_right_x = env->GetFieldID(type, "cameraRightX", "F")) &&
+               (camera_right_y = env->GetFieldID(type, "cameraRightY", "F")) &&
+               (camera_right_z = env->GetFieldID(type, "cameraRightZ", "F")) &&
+               (camera_forward_x = env->GetFieldID(type, "cameraForwardX", "F")) &&
+               (camera_forward_y = env->GetFieldID(type, "cameraForwardY", "F")) &&
+               (camera_forward_z = env->GetFieldID(type, "cameraForwardZ", "F"));
+    }
+};
+FrameFields fields;
+
 std::mutex g_mutex;
 bool g_initialized = false;
 bool g_upscaling_supported = false;
@@ -84,8 +192,8 @@ uint64_t g_frame_generation_pending_frame_id = 0;
 bool g_frame_generation_last_configured_frame_id_initialized = false;
 bool g_frame_generation_prepared_for_present = false;
 bool g_frame_generation_reset_required = true;
-jlong g_presentation_depth_image = 0;
-jlong g_presentation_motion_image = 0;
+using PresentStatistics = void (*)(VkSwapchainKHR, uint64_t*);
+PresentStatistics g_present_statistics = nullptr;
 uint64_t g_fsr2_version_id = 0;
 uint64_t g_fsr3_version_id = 0;
 bool g_frame_generation_provider_available = false;
@@ -115,15 +223,19 @@ std::wstring to_wstring(JNIEnv* env, jstring value) {
 }
 
 #if defined(_WIN32)
-bool ends_with_dll(std::wstring value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](wchar_t ch) {
-        return static_cast<wchar_t>(towlower(ch));
-    });
-    return value.ends_with(L".dll");
-}
-
 ModuleHandle load_library_path(const std::wstring& path) {
-    return LoadLibraryW(path.c_str());
+    if (!std::filesystem::path(path).is_absolute()) return nullptr;
+    HMODULE module = LoadLibraryExW(path.c_str(), nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!module) return nullptr;
+    wchar_t loaded[32768]{};
+    DWORD length = GetModuleFileNameW(module, loaded, static_cast<DWORD>(std::size(loaded)));
+    std::error_code error;
+    if (!length || length == std::size(loaded) || !std::filesystem::equivalent(path, loaded, error)) {
+        FreeLibrary(module);
+        return nullptr;
+    }
+    return module;
 }
 
 void* load_symbol(ModuleHandle module, const char* name) {
@@ -137,29 +249,9 @@ void unload_library(ModuleHandle module) {
 }
 
 bool load_ffx_runtime(const std::wstring& runtime_path) {
-    if (g_ffx_module != nullptr) {
-        return true;
-    }
-
-    std::vector<std::wstring> candidates;
-    if (!runtime_path.empty()) {
-        candidates.push_back(runtime_path);
-        if (!ends_with_dll(runtime_path)) {
-            wchar_t separator = runtime_path.ends_with(L"\\") || runtime_path.ends_with(L"/") ? L'\0' : L'\\';
-            candidates.push_back(separator == L'\0'
-                    ? runtime_path + L"amd_fidelityfx_vk.dll"
-                    : runtime_path + separator + L"amd_fidelityfx_vk.dll");
-        }
-    }
-    candidates.push_back(L"amd_fidelityfx_vk.dll");
-
-    for (const std::wstring& candidate : candidates) {
-        g_ffx_module = load_library_path(candidate);
-        if (g_ffx_module != nullptr) {
-            return true;
-        }
-    }
-    return false;
+    if (g_ffx_module || !std::filesystem::path(runtime_path).is_absolute()) return false;
+    g_ffx_module = load_library_path(runtime_path);
+    return g_ffx_module != nullptr;
 }
 
 bool load_vulkan_loader() {
@@ -194,10 +286,6 @@ std::string to_utf8(JNIEnv* env, jstring value) {
     return result;
 }
 
-bool ends_with_so(const std::string& value) {
-    return value.ends_with(".so") || value.find(".so.") != std::string::npos;
-}
-
 ModuleHandle load_library_path(const std::string& path) {
     return dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
 }
@@ -213,30 +301,10 @@ void unload_library(ModuleHandle module) {
 }
 
 bool load_ffx_runtime(JNIEnv* env, jstring runtime_path_value) {
-    if (g_ffx_module != nullptr) {
-        return true;
-    }
-
     const std::string runtime_path = to_utf8(env, runtime_path_value);
-    std::vector<std::string> candidates;
-    if (!runtime_path.empty()) {
-        candidates.push_back(runtime_path);
-        if (!ends_with_so(runtime_path)) {
-            char separator = runtime_path.ends_with("/") ? '\0' : '/';
-            candidates.push_back(separator == '\0'
-                    ? runtime_path + "libamd_fidelityfx_vk.so"
-                    : runtime_path + separator + "libamd_fidelityfx_vk.so");
-        }
-    }
-    candidates.push_back("libamd_fidelityfx_vk.so");
-
-    for (const std::string& candidate : candidates) {
-        g_ffx_module = load_library_path(candidate);
-        if (g_ffx_module != nullptr) {
-            return true;
-        }
-    }
-    return false;
+    if (g_ffx_module || !std::filesystem::path(runtime_path).is_absolute()) return false;
+    g_ffx_module = load_library_path(runtime_path);
+    return g_ffx_module != nullptr;
 }
 
 bool load_vulkan_loader() {
@@ -260,7 +328,46 @@ bool load_vulkan_loader() {
 }
 #endif
 
+void unload_runtime() {
+    unload_library(g_ffx_module);
+    unload_library(g_vulkan_module);
+    g_ffx_module = nullptr;
+    g_vulkan_module = nullptr;
+    g_ffx_create_context = nullptr;
+    g_ffx_destroy_context = nullptr;
+    g_ffx_configure = nullptr;
+    g_ffx_query = nullptr;
+    g_ffx_dispatch = nullptr;
+    g_vk_get_instance_proc_addr = nullptr;
+    g_vk_get_device_proc_addr = nullptr;
+    g_vk_get_physical_device_surface_support_khr = nullptr;
+    g_vk_get_physical_device_queue_family_properties = nullptr;
+    g_vk_queue_wait_idle = nullptr;
+    g_vk_instance = VK_NULL_HANDLE;
+    g_vk_physical_device = VK_NULL_HANDLE;
+    g_vk_device = VK_NULL_HANDLE;
+    g_vk_graphics_queue = VK_NULL_HANDLE;
+    g_vk_graphics_queue_family = 0;
+    g_vk_frame_generation_async_compute_queue = VK_NULL_HANDLE;
+    g_vk_frame_generation_async_compute_queue_family = 0;
+    g_vk_frame_generation_present_queue = VK_NULL_HANDLE;
+    g_vk_frame_generation_present_queue_family = 0;
+    g_vk_frame_generation_image_acquire_queue = VK_NULL_HANDLE;
+    g_vk_frame_generation_image_acquire_queue_family = 0;
+    g_frame_generation_queues_available = false;
+    g_fsr2_version_id = 0;
+    g_fsr3_version_id = 0;
+    g_frame_generation_provider_available = false;
+    g_frame_generation_swapchain_provider_available = false;
+    g_present_statistics = nullptr;
+}
+
+struct InitializationGuard {
+    ~InitializationGuard() { if (!g_initialized) unload_runtime(); }
+};
+
 bool load_ffx_symbols() {
+    g_present_statistics = reinterpret_cast<PresentStatistics>(load_symbol(g_ffx_module, "saltsGetPresentStatisticsV1"));
     g_ffx_create_context = reinterpret_cast<PfnFfxCreateContext>(load_symbol(g_ffx_module, "ffxCreateContext"));
     g_ffx_destroy_context = reinterpret_cast<PfnFfxDestroyContext>(load_symbol(g_ffx_module, "ffxDestroyContext"));
     g_ffx_configure = reinterpret_cast<PfnFfxConfigure>(load_symbol(g_ffx_module, "ffxConfigure"));
@@ -339,10 +446,6 @@ bool load_vulkan_frame_generation_symbols() {
                 reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
                         g_vk_get_instance_proc_addr(g_vk_instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
     }
-    if (g_vk_queue_wait_idle == nullptr) {
-        g_vk_queue_wait_idle = reinterpret_cast<PFN_vkQueueWaitIdle>(
-                g_vk_get_device_proc_addr(g_vk_device, "vkQueueWaitIdle"));
-    }
     return g_vk_get_physical_device_surface_support_khr != nullptr
             && g_vk_get_physical_device_queue_family_properties != nullptr
             && g_vk_queue_wait_idle != nullptr;
@@ -415,15 +518,29 @@ bool query_provider_available(uint64_t create_desc_type) {
     return result == FFX_API_RETURN_OK && count > 0;
 }
 
+bool load_graphics_completion() {
+    if (!g_vk_get_device_proc_addr || !g_vk_device || !g_vk_graphics_queue) return false;
+    g_vk_queue_wait_idle = reinterpret_cast<PFN_vkQueueWaitIdle>(
+            g_vk_get_device_proc_addr(g_vk_device, "vkQueueWaitIdle"));
+    return g_vk_queue_wait_idle != nullptr;
+}
+
+void await_graphics() {
+    if (!g_vk_queue_wait_idle || !g_vk_graphics_queue)
+        throw DrainFailure("Missing FSR graphics queue completion function");
+    VkResult result = g_vk_queue_wait_idle(g_vk_graphics_queue);
+    if (result != VK_SUCCESS)
+        throw DrainFailure(result == VK_ERROR_DEVICE_LOST ? "FSR Vulkan device lost" : "FSR graphics drain failed");
+}
+
 void destroy_upscale_context() {
     if (g_upscale_context != nullptr && g_ffx_destroy_context != nullptr) {
         // FFX immediately frees its descriptors, images and pipelines. The previous
         // frame can still reference them when changing FSR version or resolution.
         // Only drain the queue that recorded the upscale, and only on retirement.
-        if (g_vk_queue_wait_idle != nullptr && g_vk_graphics_queue != VK_NULL_HANDLE) {
-            g_vk_queue_wait_idle(g_vk_graphics_queue);
-        }
-        g_ffx_destroy_context(&g_upscale_context, nullptr);
+        await_graphics();
+        if (g_ffx_destroy_context(&g_upscale_context, nullptr) != FFX_API_RETURN_OK)
+            throw DrainFailure("Could not retire FSR upscaling context");
     }
     g_upscale_context = nullptr;
     g_context_fsr_version = 0;
@@ -439,9 +556,14 @@ ffxReturnCode_t frame_generation_dispatch_callback(ffxDispatchDescFrameGeneratio
     }
     if(present_capture_enabled()) {
         std::lock_guard<std::mutex> lock(g_capture_mutex);
-        g_capture_dispatch_resets[params->frameID]=params->reset;
-        while(g_capture_dispatch_resets.size()>256)g_capture_dispatch_resets.erase(g_capture_dispatch_resets.begin());
-        capture_generation_inputs(params);
+        try {
+            g_capture_dispatch_resets[params->frameID] = params->reset;
+            while (g_capture_dispatch_resets.size() > 256)
+                g_capture_dispatch_resets.erase(g_capture_dispatch_resets.begin());
+            capture_generation_inputs(params);
+        } catch (...) {
+            g_capture_finished = true;
+        }
     }
     return g_ffx_dispatch(reinterpret_cast<ffxContext*>(user_context), &params->header);
 }
@@ -491,21 +613,18 @@ void configure_frame_generation_disabled() {
 }
 
 void wait_for_frame_generation_presents() {
-    if (g_frame_generation_swapchain_context == nullptr
-            || g_frame_generation_swapchain == VK_NULL_HANDLE
-            || g_ffx_dispatch == nullptr) {
-        return;
-    }
+    if (g_frame_generation_swapchain == VK_NULL_HANDLE) return;
+    if (!g_frame_generation_swapchain_context || !g_ffx_dispatch)
+        throw DrainFailure("Cannot synchronize the FSR presenter");
 
     ffxDispatchDescFrameGenerationSwapChainWaitForPresentsVK wait_desc{};
     wait_desc.header.type = FFX_API_DISPATCH_DESC_TYPE_FGSWAPCHAIN_WAIT_FOR_PRESENTS_VK;
-    g_ffx_dispatch(&g_frame_generation_swapchain_context, &wait_desc.header);
+    if (g_ffx_dispatch(&g_frame_generation_swapchain_context, &wait_desc.header) != FFX_API_RETURN_OK)
+        throw DrainFailure("FSR presenter drain failed");
 }
 
 void drain_frame_generation_work() {
-    if (g_vk_queue_wait_idle != nullptr && g_vk_graphics_queue != VK_NULL_HANDLE) {
-        g_vk_queue_wait_idle(g_vk_graphics_queue);
-    }
+    if (g_frame_generation_context || g_frame_generation_swapchain) await_graphics();
     wait_for_frame_generation_presents();
 }
 
@@ -518,9 +637,8 @@ void destroy_frame_generation_context() {
     if (g_frame_generation_context != nullptr) {
         disable_frame_generation_context();
         flush_present_capture();
-        if (g_ffx_destroy_context != nullptr) {
-            g_ffx_destroy_context(&g_frame_generation_context, nullptr);
-        }
+        if (!g_ffx_destroy_context || g_ffx_destroy_context(&g_frame_generation_context, nullptr) != FFX_API_RETURN_OK)
+            throw DrainFailure("Cannot retire FSR frame generation context");
     } else {
         unregister_frame_generation_ui_resource();
         g_frame_generation_prepared_for_present = false;
@@ -539,7 +657,8 @@ void destroy_frame_generation_swapchain_context() {
     destroy_frame_generation_context();
     if (g_frame_generation_swapchain_context != nullptr && g_ffx_destroy_context != nullptr) {
         wait_for_frame_generation_presents();
-        g_ffx_destroy_context(&g_frame_generation_swapchain_context, nullptr);
+        if (g_ffx_destroy_context(&g_frame_generation_swapchain_context, nullptr) != FFX_API_RETURN_OK)
+            throw DrainFailure("Cannot retire FSR frame generation swapchain context");
     }
     g_frame_generation_swapchain_context = nullptr;
     g_swapchain_replacement_functions = {};
@@ -689,6 +808,21 @@ bool validate_frame_generation_queues() {
             && queue_family_supports(g_vk_frame_generation_async_compute_queue_family, VK_QUEUE_COMPUTE_BIT)
             && queue_family_supports(g_vk_frame_generation_present_queue_family, VK_QUEUE_TRANSFER_BIT)
             && queue_family_supports(g_vk_frame_generation_image_acquire_queue_family, 0);
+}
+
+void complete_initialization(bool has_frame_generation_families) {
+    // Keep InitializationGuard responsible for rollback until every fallible
+    // probe has completed, including queue-property vector allocation.
+    const bool provider = query_provider_available(FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION);
+    const bool swapchain = g_present_statistics &&
+            query_provider_available(FFX_API_CREATE_CONTEXT_DESC_TYPE_FGSWAPCHAIN_VK);
+    const bool queues = has_frame_generation_families && validate_frame_generation_queues();
+    g_frame_generation_provider_available = provider;
+    g_frame_generation_swapchain_provider_available = swapchain;
+    g_frame_generation_queues_available = queues;
+    g_frame_generation_ready = false;
+    g_upscaling_supported = true;
+    g_initialized = true;
 }
 
 uint64_t version_id_for(int fsr_version) {
@@ -968,7 +1102,6 @@ Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativ
         JNIEnv* env,
         jclass,
         jstring runtime_path,
-        jstring log_path,
         jlong vk_instance,
         jlong vk_physical_device,
         jlong vk_device,
@@ -980,308 +1113,326 @@ Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativ
         jint present_queue_family,
         jlong vk_image_acquire_queue,
         jint image_acquire_queue_family) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    return guarded<jint>(env, [&]() -> jint {
+        std::lock_guard<std::mutex> lock(g_mutex);
 
 #if !defined(SALTS_FSR_WITH_FFX_SDK)
-    (void) env;
-    (void) runtime_path;
-    (void) log_path;
-    (void) vk_instance;
-    (void) vk_physical_device;
-    (void) vk_device;
-    (void) vk_graphics_queue;
-    (void) graphics_queue_family;
-    (void) vk_async_compute_queue;
-    (void) async_compute_queue_family;
-    (void) vk_present_queue;
-    (void) present_queue_family;
-    (void) vk_image_acquire_queue;
-    (void) image_acquire_queue_family;
-    g_initialized = false;
-    g_upscaling_supported = false;
-    g_frame_generation_ready = false;
-    return -100;
-#else
-    (void) log_path;
-    if (vk_instance == 0
-            || vk_physical_device == 0
-            || vk_device == 0
-            || vk_graphics_queue == 0
-            || graphics_queue_family < 0) {
-        return -1;
-    }
-
-#if defined(_WIN32)
-    if (!load_ffx_runtime(to_wstring(env, runtime_path))) {
-        return -2;
-    }
-#else
-    if (!load_ffx_runtime(env, runtime_path)) {
-        return -2;
-    }
-#endif
-    if (!load_ffx_symbols()) {
-        return -3;
-    }
-    if (!load_vulkan_loader()) {
-        return -4;
-    }
-
-    g_vk_instance = handle_from_jlong<VkInstance>(vk_instance);
-    g_vk_physical_device = handle_from_jlong<VkPhysicalDevice>(vk_physical_device);
-    g_vk_device = handle_from_jlong<VkDevice>(vk_device);
-    g_vk_graphics_queue = handle_from_jlong<VkQueue>(vk_graphics_queue);
-    g_vk_graphics_queue_family = static_cast<uint32_t>(graphics_queue_family);
-    g_vk_frame_generation_async_compute_queue = handle_from_jlong<VkQueue>(vk_async_compute_queue);
-    g_vk_frame_generation_async_compute_queue_family = async_compute_queue_family < 0
-            ? 0u
-            : static_cast<uint32_t>(async_compute_queue_family);
-    g_vk_frame_generation_present_queue = handle_from_jlong<VkQueue>(vk_present_queue);
-    g_vk_frame_generation_present_queue_family = present_queue_family < 0
-            ? 0u
-            : static_cast<uint32_t>(present_queue_family);
-    g_vk_frame_generation_image_acquire_queue = handle_from_jlong<VkQueue>(vk_image_acquire_queue);
-    g_vk_frame_generation_image_acquire_queue_family = image_acquire_queue_family < 0
-            ? 0u
-            : static_cast<uint32_t>(image_acquire_queue_family);
-
-    if (!has_required_fidelityfx_vulkan_entrypoints()) {
-        return -7;
-    }
-
-    if (!query_upscale_versions()) {
+        (void) env;
+        (void) runtime_path;
+        (void) vk_instance;
+        (void) vk_physical_device;
+        (void) vk_device;
+        (void) vk_graphics_queue;
+        (void) graphics_queue_family;
+        (void) vk_async_compute_queue;
+        (void) async_compute_queue_family;
+        (void) vk_present_queue;
+        (void) present_queue_family;
+        (void) vk_image_acquire_queue;
+        (void) image_acquire_queue_family;
         g_initialized = false;
         g_upscaling_supported = false;
         g_frame_generation_ready = false;
-        return -5;
-    }
+        return -100;
+#else
+        if (g_initialized) return -6;
+        InitializationGuard rollback;
+        if (vk_instance == 0
+                || vk_physical_device == 0
+                || vk_device == 0
+                || vk_graphics_queue == 0
+                || graphics_queue_family < 0) {
+            return -1;
+        }
 
-    g_initialized = true;
-    g_upscaling_supported = true;
-    g_frame_generation_provider_available =
-            query_provider_available(FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION);
-    g_frame_generation_swapchain_provider_available =
-            query_provider_available(FFX_API_CREATE_CONTEXT_DESC_TYPE_FGSWAPCHAIN_VK);
-    g_frame_generation_queues_available = async_compute_queue_family >= 0
-            && present_queue_family >= 0
-            && image_acquire_queue_family >= 0
-            && validate_frame_generation_queues();
-    g_frame_generation_ready = false;
-    return 0;
+#if defined(_WIN32)
+        if (!load_ffx_runtime(to_wstring(env, runtime_path))) {
+            return -2;
+        }
+#else
+        if (!load_ffx_runtime(env, runtime_path)) {
+            return -2;
+        }
 #endif
+        if (!load_ffx_symbols()) {
+            return -3;
+        }
+        if (!load_vulkan_loader()) {
+            return -4;
+        }
+
+        g_vk_instance = handle_from_jlong<VkInstance>(vk_instance);
+        g_vk_physical_device = handle_from_jlong<VkPhysicalDevice>(vk_physical_device);
+        g_vk_device = handle_from_jlong<VkDevice>(vk_device);
+        g_vk_graphics_queue = handle_from_jlong<VkQueue>(vk_graphics_queue);
+        g_vk_graphics_queue_family = static_cast<uint32_t>(graphics_queue_family);
+        g_vk_frame_generation_async_compute_queue = handle_from_jlong<VkQueue>(vk_async_compute_queue);
+        g_vk_frame_generation_async_compute_queue_family = async_compute_queue_family < 0
+                ? 0u
+                : static_cast<uint32_t>(async_compute_queue_family);
+        g_vk_frame_generation_present_queue = handle_from_jlong<VkQueue>(vk_present_queue);
+        g_vk_frame_generation_present_queue_family = present_queue_family < 0
+                ? 0u
+                : static_cast<uint32_t>(present_queue_family);
+        g_vk_frame_generation_image_acquire_queue = handle_from_jlong<VkQueue>(vk_image_acquire_queue);
+        g_vk_frame_generation_image_acquire_queue_family = image_acquire_queue_family < 0
+                ? 0u
+                : static_cast<uint32_t>(image_acquire_queue_family);
+
+        // Ordinary upscaling needs this even on a device with no spare queues.
+        if (!load_graphics_completion() || !has_required_fidelityfx_vulkan_entrypoints()) {
+            return -7;
+        }
+
+        if (!query_upscale_versions()) {
+            g_initialized = false;
+            g_upscaling_supported = false;
+            g_frame_generation_ready = false;
+            return -5;
+        }
+
+        complete_initialization(async_compute_queue_family >= 0
+                && present_queue_family >= 0 && image_acquire_queue_family >= 0);
+        return 0;
+#endif
+    });
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_isUpscalingSupportedNative(
-        JNIEnv*,
+        JNIEnv* env,
         jclass) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    return g_initialized && g_upscaling_supported ? JNI_TRUE : JNI_FALSE;
+    return guarded<jboolean>(env, [&]() -> jboolean {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        return g_initialized && g_upscaling_supported ? JNI_TRUE : JNI_FALSE;
+    });
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_isFrameGenerationSupportedNative(
-        JNIEnv*,
+        JNIEnv* env,
         jclass) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    return guarded<jboolean>(env, [&]() -> jboolean {
+        std::lock_guard<std::mutex> lock(g_mutex);
 #if !defined(SALTS_FSR_WITH_FFX_SDK)
-    return JNI_FALSE;
+        return JNI_FALSE;
 #else
-    return g_initialized
-            && g_frame_generation_provider_available
-            && g_frame_generation_swapchain_provider_available
-            && g_frame_generation_queues_available
-            ? JNI_TRUE
-            : JNI_FALSE;
+        return g_initialized
+                && g_frame_generation_provider_available
+                && g_frame_generation_swapchain_provider_available
+                && g_frame_generation_queues_available
+                ? JNI_TRUE
+                : JNI_FALSE;
 #endif
+    });
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_isFrameGenerationSwapchainActiveNative(
-        JNIEnv*,
+        JNIEnv* env,
         jclass) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    return g_initialized && g_frame_generation_ready ? JNI_TRUE : JNI_FALSE;
+    return guarded<jboolean>(env, [&]() -> jboolean {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        return g_initialized && g_frame_generation_ready ? JNI_TRUE : JNI_FALSE;
+    });
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_isFrameGenerationSwapchainOwnedNative(
-        JNIEnv*,
+        JNIEnv* env,
         jclass) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    return guarded<jboolean>(env, [&]() -> jboolean {
+        std::lock_guard<std::mutex> lock(g_mutex);
 #if !defined(SALTS_FSR_WITH_FFX_SDK)
-    return JNI_FALSE;
+        return JNI_FALSE;
 #else
-    return g_initialized
-            && g_frame_generation_swapchain_context != nullptr
-            && g_frame_generation_swapchain != VK_NULL_HANDLE
-            ? JNI_TRUE
-            : JNI_FALSE;
+        return g_initialized
+                && g_frame_generation_swapchain_context != nullptr
+                && g_frame_generation_swapchain != VK_NULL_HANDLE
+                ? JNI_TRUE
+                : JNI_FALSE;
 #endif
+    });
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_waitForPresentsNative(
-        JNIEnv*, jclass) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+        JNIEnv* env, jclass) {
+    return guarded<void>(env, [&]() -> void {
+        std::lock_guard<std::mutex> lock(g_mutex);
 #if defined(SALTS_FSR_WITH_FFX_SDK)
-    // vkDeviceWaitIdle requires external synchronization of every device queue,
-    // including the replacement swapchain's background presentation queue.
-    drain_frame_generation_work();
+        // vkDeviceWaitIdle requires external synchronization of every device queue,
+        // including the replacement swapchain's background presentation queue.
+        drain_frame_generation_work();
 #endif
+    });
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_disableFrameGenerationNative(
-        JNIEnv*,
+        JNIEnv* env,
         jclass) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    return guarded<void>(env, [&]() -> void {
+        std::lock_guard<std::mutex> lock(g_mutex);
 #if defined(SALTS_FSR_WITH_FFX_SDK)
-    destroy_frame_generation_context();
+        destroy_frame_generation_context();
 #endif
-    g_frame_generation_ready = false;
+        g_frame_generation_ready = false;
+    });
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_setPresentationInputsNative(JNIEnv*,jclass,jlong depth,jlong motion) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_discardPreparedFrameNative(JNIEnv* env, jclass) {
+    return guarded<void>(env, [&]() -> void {
+        std::lock_guard<std::mutex> lock(g_mutex);
 #if defined(SALTS_FSR_WITH_FFX_SDK)
-    g_presentation_depth_image=depth;g_presentation_motion_image=motion;
+        g_frame_generation_prepared_for_present = false;
+        g_frame_generation_reset_required = true;
 #endif
+    });
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_flushDiagnosticCaptureNative(JNIEnv*,jclass) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_flushDiagnosticCaptureNative(JNIEnv* env,jclass) {
+    return guarded<void>(env, [&]() -> void {
+        std::lock_guard<std::mutex> lock(g_mutex);
 #if defined(SALTS_FSR_WITH_FFX_SDK)
-    if(present_capture_enabled()) { wait_for_frame_generation_presents(); flush_present_capture(); }
+        if(present_capture_enabled()) { wait_for_frame_generation_presents(); flush_present_capture(); }
 #endif
+    });
 }
 
-extern "C" JNIEXPORT jlong JNICALL
-Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_getFrameGenerationPresentCountNative(
-        JNIEnv*,
-        jclass) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_readPresentStatisticsNative(
+        JNIEnv* env, jclass, jlongArray out) {
+    return guarded<jboolean>(env, [&]() -> jboolean {
+        std::lock_guard<std::mutex> lock(g_mutex);
 #if !defined(SALTS_FSR_WITH_FFX_SDK)
-    return -1;
+        return JNI_FALSE;
 #else
-    if (!g_initialized
-            || g_frame_generation_swapchain_context == nullptr
-            || g_frame_generation_swapchain == VK_NULL_HANDLE
-            || g_swapchain_replacement_functions.pOutGetLastPresentCountFFXAPI == nullptr) {
-        return -1;
-    }
-    return static_cast<jlong>(
-            g_swapchain_replacement_functions.pOutGetLastPresentCountFFXAPI(g_frame_generation_swapchain));
+        if (!g_initialized || !g_frame_generation_swapchain || !g_present_statistics ||
+            !out || env->GetArrayLength(out) != 3) return JNI_FALSE;
+        uint64_t counts[3]{};
+        g_present_statistics(g_frame_generation_swapchain, counts);
+        jlong values[]{static_cast<jlong>(counts[0]), static_cast<jlong>(counts[1]), static_cast<jlong>(counts[2])};
+        env->SetLongArrayRegion(out, 0, 3, values);
+        return JNI_TRUE;
 #endif
+    });
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_createFrameGenerationSwapchainNative(
-        JNIEnv*,
+        JNIEnv* env,
         jclass,
         jlong vk_device,
         jlong create_info_address,
         jlong allocator_address,
         jlong out_swapchain_address) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    return guarded<jint>(env, [&]() -> jint {
+        std::lock_guard<std::mutex> lock(g_mutex);
 
 #if !defined(SALTS_FSR_WITH_FFX_SDK)
-    (void) vk_device;
-    (void) create_info_address;
-    (void) allocator_address;
-    (void) out_swapchain_address;
-    return std::numeric_limits<jint>::min();
-#else
-    if (!g_initialized
-            || create_info_address == 0
-            || out_swapchain_address == 0
-            || vk_device == 0) {
+        (void) vk_device;
+        (void) create_info_address;
+        (void) allocator_address;
+        (void) out_swapchain_address;
         return std::numeric_limits<jint>::min();
-    }
+#else
+        if (!g_initialized
+                || create_info_address == 0
+                || out_swapchain_address == 0
+                || vk_device == 0) {
+            return std::numeric_limits<jint>::min();
+        }
 
-    VkResult result = create_frame_generation_swapchain(
-            handle_from_jlong<VkDevice>(vk_device),
-            reinterpret_cast<const VkSwapchainCreateInfoKHR*>(static_cast<uintptr_t>(create_info_address)),
-            reinterpret_cast<const VkAllocationCallbacks*>(static_cast<uintptr_t>(allocator_address)),
-            reinterpret_cast<VkSwapchainKHR*>(static_cast<uintptr_t>(out_swapchain_address)));
-    return result == VK_ERROR_FEATURE_NOT_PRESENT ? std::numeric_limits<jint>::min() : static_cast<jint>(result);
+        VkResult result = create_frame_generation_swapchain(
+                handle_from_jlong<VkDevice>(vk_device),
+                reinterpret_cast<const VkSwapchainCreateInfoKHR*>(static_cast<uintptr_t>(create_info_address)),
+                reinterpret_cast<const VkAllocationCallbacks*>(static_cast<uintptr_t>(allocator_address)),
+                reinterpret_cast<VkSwapchainKHR*>(static_cast<uintptr_t>(out_swapchain_address)));
+        return result == VK_ERROR_FEATURE_NOT_PRESENT ? std::numeric_limits<jint>::min() : static_cast<jint>(result);
 #endif
+    });
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_destroyFrameGenerationSwapchainNative(
-        JNIEnv*,
+        JNIEnv* env,
         jclass,
         jlong vk_device,
         jlong swapchain,
         jlong allocator_address) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    return guarded<jboolean>(env, [&]() -> jboolean {
+        std::lock_guard<std::mutex> lock(g_mutex);
 
 #if !defined(SALTS_FSR_WITH_FFX_SDK)
-    (void) vk_device;
-    (void) swapchain;
-    (void) allocator_address;
-    return JNI_FALSE;
-#else
-    VkSwapchainKHR vk_swapchain = handle_from_jlong<VkSwapchainKHR>(swapchain);
-    if (handle_from_jlong<VkDevice>(vk_device) != g_vk_device
-            || !owns_frame_generation_swapchain(vk_swapchain)
-            || g_swapchain_replacement_functions.pOutDestroySwapchainFFXAPI == nullptr) {
+        (void) vk_device;
+        (void) swapchain;
+        (void) allocator_address;
         return JNI_FALSE;
-    }
+#else
+        VkSwapchainKHR vk_swapchain = handle_from_jlong<VkSwapchainKHR>(swapchain);
+        if (handle_from_jlong<VkDevice>(vk_device) != g_vk_device
+                || !owns_frame_generation_swapchain(vk_swapchain)
+                || g_swapchain_replacement_functions.pOutDestroySwapchainFFXAPI == nullptr) {
+            return JNI_FALSE;
+        }
 
-    destroy_frame_generation_context();
-    g_swapchain_replacement_functions.pOutDestroySwapchainFFXAPI(
-            handle_from_jlong<VkDevice>(vk_device),
-            vk_swapchain,
-            reinterpret_cast<const VkAllocationCallbacks*>(static_cast<uintptr_t>(allocator_address)),
-            g_frame_generation_swapchain_context);
-    g_frame_generation_swapchain = VK_NULL_HANDLE;
-    g_frame_generation_swapchain_width = 0;
-    g_frame_generation_swapchain_height = 0;
-    g_frame_generation_swapchain_backbuffer_format = FFX_API_SURFACE_FORMAT_UNKNOWN;
-    reset_frame_generation_present_timeline();
-    return JNI_TRUE;
+        destroy_frame_generation_context();
+        wait_for_frame_generation_presents();
+        g_swapchain_replacement_functions.pOutDestroySwapchainFFXAPI(
+                handle_from_jlong<VkDevice>(vk_device),
+                vk_swapchain,
+                reinterpret_cast<const VkAllocationCallbacks*>(static_cast<uintptr_t>(allocator_address)),
+                g_frame_generation_swapchain_context);
+        g_frame_generation_swapchain = VK_NULL_HANDLE;
+        g_frame_generation_swapchain_width = 0;
+        g_frame_generation_swapchain_height = 0;
+        g_frame_generation_swapchain_backbuffer_format = FFX_API_SURFACE_FORMAT_UNKNOWN;
+        reset_frame_generation_present_timeline();
+        return JNI_TRUE;
 #endif
+    });
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_getFrameGenerationSwapchainImagesNative(
-        JNIEnv*,
+        JNIEnv* env,
         jclass,
         jlong vk_device,
         jlong swapchain,
         jlong image_count_address,
         jlong images_address) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    return guarded<jint>(env, [&]() -> jint {
+        std::lock_guard<std::mutex> lock(g_mutex);
 
 #if !defined(SALTS_FSR_WITH_FFX_SDK)
-    (void) vk_device;
-    (void) swapchain;
-    (void) image_count_address;
-    (void) images_address;
-    return std::numeric_limits<jint>::min();
-#else
-    VkSwapchainKHR vk_swapchain = handle_from_jlong<VkSwapchainKHR>(swapchain);
-    if (!owns_frame_generation_swapchain(vk_swapchain)
-            || image_count_address == 0
-            || g_swapchain_replacement_functions.pOutGetSwapchainImagesKHR == nullptr) {
+        (void) vk_device;
+        (void) swapchain;
+        (void) image_count_address;
+        (void) images_address;
         return std::numeric_limits<jint>::min();
-    }
+#else
+        VkSwapchainKHR vk_swapchain = handle_from_jlong<VkSwapchainKHR>(swapchain);
+        if (!owns_frame_generation_swapchain(vk_swapchain)
+                || image_count_address == 0
+                || g_swapchain_replacement_functions.pOutGetSwapchainImagesKHR == nullptr) {
+            return std::numeric_limits<jint>::min();
+        }
 
-    return static_cast<jint>(g_swapchain_replacement_functions.pOutGetSwapchainImagesKHR(
-            handle_from_jlong<VkDevice>(vk_device),
-            vk_swapchain,
-            reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(image_count_address)),
-            reinterpret_cast<VkImage*>(static_cast<uintptr_t>(images_address))));
+        return static_cast<jint>(g_swapchain_replacement_functions.pOutGetSwapchainImagesKHR(
+                handle_from_jlong<VkDevice>(vk_device),
+                vk_swapchain,
+                reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(image_count_address)),
+                reinterpret_cast<VkImage*>(static_cast<uintptr_t>(images_address))));
 #endif
+    });
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_acquireNextFrameGenerationImageNative(
-        JNIEnv*,
+        JNIEnv* env,
         jclass,
         jlong vk_device,
         jlong swapchain,
@@ -1289,83 +1440,87 @@ Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativ
         jlong semaphore,
         jlong fence,
         jlong image_index_address) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    return guarded<jint>(env, [&]() -> jint {
+        std::lock_guard<std::mutex> lock(g_mutex);
 
 #if !defined(SALTS_FSR_WITH_FFX_SDK)
-    (void) vk_device;
-    (void) swapchain;
-    (void) timeout;
-    (void) semaphore;
-    (void) fence;
-    (void) image_index_address;
-    return std::numeric_limits<jint>::min();
-#else
-    VkSwapchainKHR vk_swapchain = handle_from_jlong<VkSwapchainKHR>(swapchain);
-    if (!owns_frame_generation_swapchain(vk_swapchain)
-            || image_index_address == 0
-            || g_swapchain_replacement_functions.pOutAcquireNextImageKHR == nullptr) {
+        (void) vk_device;
+        (void) swapchain;
+        (void) timeout;
+        (void) semaphore;
+        (void) fence;
+        (void) image_index_address;
         return std::numeric_limits<jint>::min();
-    }
+#else
+        VkSwapchainKHR vk_swapchain = handle_from_jlong<VkSwapchainKHR>(swapchain);
+        if (!owns_frame_generation_swapchain(vk_swapchain)
+                || image_index_address == 0
+                || g_swapchain_replacement_functions.pOutAcquireNextImageKHR == nullptr) {
+            return std::numeric_limits<jint>::min();
+        }
 
-    return static_cast<jint>(g_swapchain_replacement_functions.pOutAcquireNextImageKHR(
-            handle_from_jlong<VkDevice>(vk_device),
-            vk_swapchain,
-            static_cast<uint64_t>(timeout),
-            handle_from_jlong<VkSemaphore>(semaphore),
-            handle_from_jlong<VkFence>(fence),
-            reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(image_index_address))));
+        return static_cast<jint>(g_swapchain_replacement_functions.pOutAcquireNextImageKHR(
+                handle_from_jlong<VkDevice>(vk_device),
+                vk_swapchain,
+                static_cast<uint64_t>(timeout),
+                handle_from_jlong<VkSemaphore>(semaphore),
+                handle_from_jlong<VkFence>(fence),
+                reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(image_index_address))));
 #endif
+    });
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_presentFrameGenerationSwapchainNative(
-        JNIEnv*,
+        JNIEnv* env,
         jclass,
         jlong vk_queue,
         jlong present_info_address) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    return guarded<jint>(env, [&]() -> jint {
+        std::lock_guard<std::mutex> lock(g_mutex);
 
 #if !defined(SALTS_FSR_WITH_FFX_SDK)
-    (void) vk_queue;
-    (void) present_info_address;
-    return std::numeric_limits<jint>::min();
+        (void) vk_queue;
+        (void) present_info_address;
+        return std::numeric_limits<jint>::min();
 #else
-    if (present_info_address == 0 || g_swapchain_replacement_functions.pOutQueuePresentKHR == nullptr) {
-        return std::numeric_limits<jint>::min();
-    }
+        if (present_info_address == 0 || g_swapchain_replacement_functions.pOutQueuePresentKHR == nullptr) {
+            return std::numeric_limits<jint>::min();
+        }
 
-    const VkPresentInfoKHR* present_info =
-            reinterpret_cast<const VkPresentInfoKHR*>(static_cast<uintptr_t>(present_info_address));
-    if (present_info->swapchainCount != 1
-            || present_info->pSwapchains == nullptr
-            || !owns_frame_generation_swapchain(present_info->pSwapchains[0])) {
-        return std::numeric_limits<jint>::min();
-    }
+        const VkPresentInfoKHR* present_info =
+                reinterpret_cast<const VkPresentInfoKHR*>(static_cast<uintptr_t>(present_info_address));
+        if (present_info->swapchainCount != 1
+                || present_info->pSwapchains == nullptr
+                || !owns_frame_generation_swapchain(present_info->pSwapchains[0])) {
+            return std::numeric_limits<jint>::min();
+        }
 
-    VkQueue queue = handle_from_jlong<VkQueue>(vk_queue);
-    if (queue == VK_NULL_HANDLE || queue != g_vk_graphics_queue) {
-        return static_cast<jint>(VK_ERROR_INITIALIZATION_FAILED);
-    }
+        VkQueue queue = handle_from_jlong<VkQueue>(vk_queue);
+        if (queue == VK_NULL_HANDLE || queue != g_vk_graphics_queue) {
+            return static_cast<jint>(VK_ERROR_INITIALIZATION_FAILED);
+        }
 
-    const bool prepared_for_present = g_frame_generation_ready
-            && g_frame_generation_context != nullptr
-            && g_frame_generation_prepared_for_present;
-    if (!prepared_for_present && g_frame_generation_context != nullptr) {
-        // A present may still happen when rendering was skipped (menus, resize, or an
-        // evaluation failure). Disable interpolation so the proxy never reuses stale data.
-        configure_frame_generation_disabled();
-    }
+        const bool prepared_for_present = g_frame_generation_ready
+                && g_frame_generation_context != nullptr
+                && g_frame_generation_prepared_for_present;
+        if (!prepared_for_present && g_frame_generation_context != nullptr) {
+            // A present may still happen when rendering was skipped (menus, resize, or an
+            // evaluation failure). Disable interpolation so the proxy never reuses stale data.
+            configure_frame_generation_disabled();
+        }
 
-    VkResult result = g_swapchain_replacement_functions.pOutQueuePresentKHR(queue, present_info);
-    const bool presented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
-    if (presented && prepared_for_present) {
-        g_frame_generation_reset_required = false;
-    } else {
-        g_frame_generation_reset_required = true;
-    }
-    g_frame_generation_prepared_for_present = false;
-    return static_cast<jint>(result);
+        VkResult result = g_swapchain_replacement_functions.pOutQueuePresentKHR(queue, present_info);
+        const bool presented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
+        if (presented && prepared_for_present) {
+            g_frame_generation_reset_required = false;
+        } else {
+            g_frame_generation_reset_required = true;
+        }
+        g_frame_generation_prepared_for_present = false;
+        return static_cast<jint>(result);
 #endif
+    });
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -1376,413 +1531,380 @@ Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativ
         jint output_width,
         jint output_height,
         jintArray out_render_size) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_initialized || !g_upscaling_supported || output_width <= 0 || output_height <= 0) {
-        return -1;
-    }
+    return guarded<jint>(env, [&]() -> jint {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (!g_initialized || !g_upscaling_supported || output_width <= 0 || output_height <= 0) {
+            return -1;
+        }
 
 #if !defined(SALTS_FSR_WITH_FFX_SDK)
-    (void) env;
-    (void) quality_preset;
-    (void) out_render_size;
-    return -100;
+        (void) env;
+        (void) quality_preset;
+        (void) out_render_size;
+        return -100;
 #else
-    uint32_t render_width = 0;
-    uint32_t render_height = 0;
-    ffxQueryDescUpscaleGetRenderResolutionFromQualityMode query{};
-    query.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETRENDERRESOLUTIONFROMQUALITYMODE;
-    query.displayWidth = static_cast<uint32_t>(output_width);
-    query.displayHeight = static_cast<uint32_t>(output_height);
-    query.qualityMode = quality_mode(quality_preset);
-    query.pOutRenderWidth = &render_width;
-    query.pOutRenderHeight = &render_height;
-    ffxReturnCode_t result = g_ffx_query(nullptr, &query.header);
-    if (result != FFX_API_RETURN_OK) {
-        return static_cast<jint>(result);
-    }
+        uint32_t render_width = 0;
+        uint32_t render_height = 0;
+        ffxQueryDescUpscaleGetRenderResolutionFromQualityMode query{};
+        query.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETRENDERRESOLUTIONFROMQUALITYMODE;
+        query.displayWidth = static_cast<uint32_t>(output_width);
+        query.displayHeight = static_cast<uint32_t>(output_height);
+        query.qualityMode = quality_mode(quality_preset);
+        query.pOutRenderWidth = &render_width;
+        query.pOutRenderHeight = &render_height;
+        ffxReturnCode_t result = g_ffx_query(nullptr, &query.header);
+        if (result != FFX_API_RETURN_OK) {
+            return static_cast<jint>(result);
+        }
 
-    int32_t jitter_phase_count = 0;
-    ffxQueryDescUpscaleGetJitterPhaseCount jitter_query{};
-    jitter_query.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTERPHASECOUNT;
-    jitter_query.renderWidth = render_width;
-    jitter_query.displayWidth = static_cast<uint32_t>(output_width);
-    jitter_query.pOutPhaseCount = &jitter_phase_count;
-    result = g_ffx_query(nullptr, &jitter_query.header);
-    if (result != FFX_API_RETURN_OK) {
-        return static_cast<jint>(result);
-    }
+        int32_t jitter_phase_count = 0;
+        ffxQueryDescUpscaleGetJitterPhaseCount jitter_query{};
+        jitter_query.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTERPHASECOUNT;
+        jitter_query.renderWidth = render_width;
+        jitter_query.displayWidth = static_cast<uint32_t>(output_width);
+        jitter_query.pOutPhaseCount = &jitter_phase_count;
+        result = g_ffx_query(nullptr, &jitter_query.header);
+        if (result != FFX_API_RETURN_OK) {
+            return static_cast<jint>(result);
+        }
 
-    jint values[3] = {
-            static_cast<jint>(std::max(1u, render_width)),
-            static_cast<jint>(std::max(1u, render_height)),
-            static_cast<jint>(std::max(1, jitter_phase_count))
-    };
-    env->SetIntArrayRegion(out_render_size, 0, 3, values);
-    return 0;
+        jint values[3] = {
+                static_cast<jint>(std::max(1u, render_width)),
+                static_cast<jint>(std::max(1u, render_height)),
+                static_cast<jint>(std::max(1, jitter_phase_count))
+        };
+        env->SetIntArrayRegion(out_render_size, 0, 3, values);
+        return 0;
 #endif
+    });
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_evaluateNative(
-        JNIEnv*,
-        jclass,
-        jlong command_buffer,
-        jint fsr_version,
-        jboolean frame_generation,
-        jlong input_color_image,
-        jlong input_color_view,
-        jlong output_color_image,
-        jlong output_color_view,
-        jlong depth_image,
-        jlong depth_view,
-        jlong motion_vector_image,
-        jlong motion_vector_view,
-        jlong opaque_color_image,
-        jlong opaque_color_view,
-        jlong reactive_mask_image,
-        jlong reactive_mask_view,
-        jlong transparency_mask_image,
-        jlong transparency_mask_view,
-        jlong hudless_color_image,
-        jlong hudless_color_view,
-        jint render_width,
-        jint render_height,
-        jint output_width,
-        jint output_height,
-        jfloat jitter_x,
-        jfloat jitter_y,
-        jboolean reset_history,
-        jlong frame_index,
-        jfloat motion_vector_scale_x,
-        jfloat motion_vector_scale_y,
-        jfloat sharpness,
-        jfloat frame_time_delta_ms,
-        jfloat camera_near,
-        jfloat camera_far,
-        jfloat camera_fov_y,
-        jfloat view_space_to_meters,
-        jfloat camera_position_x,
-        jfloat camera_position_y,
-        jfloat camera_position_z,
-        jfloat camera_up_x,
-        jfloat camera_up_y,
-        jfloat camera_up_z,
-        jfloat camera_right_x,
-        jfloat camera_right_y,
-        jfloat camera_right_z,
-        jfloat camera_forward_x,
-        jfloat camera_forward_y,
-        jfloat camera_forward_z) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_initialized || !g_upscaling_supported) {
-        return -1;
-    }
-
+Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_evaluateFrameNative(
+        JNIEnv* env, jclass, jobject frame, jlong presentation_depth, jlong presentation_motion) {
+    return guarded<jint>(env, [&]() -> jint {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (!g_initialized || !g_upscaling_supported || !frame) return -1;
 #if !defined(SALTS_FSR_WITH_FFX_SDK)
-    (void) command_buffer;
-    (void) fsr_version;
-    (void) frame_generation;
-    (void) input_color_image;
-    (void) input_color_view;
-    (void) output_color_image;
-    (void) output_color_view;
-    (void) depth_image;
-    (void) depth_view;
-    (void) motion_vector_image;
-    (void) motion_vector_view;
-    (void) opaque_color_image;
-    (void) opaque_color_view;
-    (void) reactive_mask_image;
-    (void) reactive_mask_view;
-    (void) transparency_mask_image;
-    (void) transparency_mask_view;
-    (void) hudless_color_image;
-    (void) hudless_color_view;
-    (void) render_width;
-    (void) render_height;
-    (void) output_width;
-    (void) output_height;
-    (void) jitter_x;
-    (void) jitter_y;
-    (void) reset_history;
-    (void) frame_index;
-    (void) motion_vector_scale_x;
-    (void) motion_vector_scale_y;
-    (void) sharpness;
-    (void) frame_time_delta_ms;
-    (void) camera_near;
-    (void) camera_far;
-    (void) camera_fov_y;
-    (void) view_space_to_meters;
-    (void) camera_position_x;
-    (void) camera_position_y;
-    (void) camera_position_z;
-    (void) camera_up_x;
-    (void) camera_up_y;
-    (void) camera_up_z;
-    (void) camera_right_x;
-    (void) camera_right_y;
-    (void) camera_right_z;
-    (void) camera_forward_x;
-    (void) camera_forward_y;
-    (void) camera_forward_z;
-    return -100;
+        return -100;
 #else
-    (void) input_color_view;
-    (void) output_color_view;
-    (void) depth_view;
-    (void) motion_vector_view;
-    (void) opaque_color_image;
-    (void) opaque_color_view;
-    (void) reactive_mask_view;
-    (void) transparency_mask_view;
-    (void) hudless_color_view;
-    (void) frame_index;
-    if (command_buffer == 0
-            || input_color_image == 0
-            || output_color_image == 0
-            || depth_image == 0
-            || motion_vector_image == 0
-            || render_width <= 0
-            || render_height <= 0
-            || output_width <= 0
-            || output_height <= 0) {
-        return -2;
-    }
+        const auto command_buffer = env->GetLongField(frame, fields.command_buffer);
+        const auto fsr_version = env->GetIntField(frame, fields.fsr_version);
+        const auto frame_generation = env->GetBooleanField(frame, fields.frame_generation);
+        const auto input_color_image = env->GetLongField(frame, fields.input_color_image);
+        const auto output_color_image = env->GetLongField(frame, fields.output_color_image);
+        const auto depth_image = env->GetLongField(frame, fields.depth_image);
+        const auto motion_vector_image = env->GetLongField(frame, fields.motion_vector_image);
+        const auto reactive_mask_image = env->GetLongField(frame, fields.reactive_mask_image);
+        const auto transparency_mask_image = env->GetLongField(frame, fields.transparency_mask_image);
+        const auto hudless_color_image = env->GetLongField(frame, fields.hudless_color_image);
+        const auto render_width = env->GetIntField(frame, fields.render_width);
+        const auto render_height = env->GetIntField(frame, fields.render_height);
+        const auto output_width = env->GetIntField(frame, fields.output_width);
+        const auto output_height = env->GetIntField(frame, fields.output_height);
+        const auto jitter_x = env->GetFloatField(frame, fields.jitter_x);
+        const auto jitter_y = env->GetFloatField(frame, fields.jitter_y);
+        const auto reset_history = env->GetBooleanField(frame, fields.reset_history);
+        const auto motion_vector_scale_x = env->GetFloatField(frame, fields.motion_vector_scale_x);
+        const auto motion_vector_scale_y = env->GetFloatField(frame, fields.motion_vector_scale_y);
+        const auto sharpness = env->GetFloatField(frame, fields.sharpness);
+        const auto frame_time_delta_ms = env->GetFloatField(frame, fields.frame_time_delta_ms);
+        const auto camera_near = env->GetFloatField(frame, fields.camera_near);
+        const auto camera_far = env->GetFloatField(frame, fields.camera_far);
+        const auto camera_fov_y = env->GetFloatField(frame, fields.camera_fov_y);
+        const auto view_space_to_meters = env->GetFloatField(frame, fields.view_space_to_meters);
+        const auto camera_position_x = env->GetFloatField(frame, fields.camera_position_x);
+        const auto camera_position_y = env->GetFloatField(frame, fields.camera_position_y);
+        const auto camera_position_z = env->GetFloatField(frame, fields.camera_position_z);
+        const auto camera_up_x = env->GetFloatField(frame, fields.camera_up_x);
+        const auto camera_up_y = env->GetFloatField(frame, fields.camera_up_y);
+        const auto camera_up_z = env->GetFloatField(frame, fields.camera_up_z);
+        const auto camera_right_x = env->GetFloatField(frame, fields.camera_right_x);
+        const auto camera_right_y = env->GetFloatField(frame, fields.camera_right_y);
+        const auto camera_right_z = env->GetFloatField(frame, fields.camera_right_z);
+        const auto camera_forward_x = env->GetFloatField(frame, fields.camera_forward_x);
+        const auto camera_forward_y = env->GetFloatField(frame, fields.camera_forward_y);
+        const auto camera_forward_z = env->GetFloatField(frame, fields.camera_forward_z);
 
-    uint32_t render_w = static_cast<uint32_t>(render_width);
-    uint32_t render_h = static_cast<uint32_t>(render_height);
-    uint32_t output_w = static_cast<uint32_t>(output_width);
-    uint32_t output_h = static_cast<uint32_t>(output_height);
-    int requested_fsr_version = fsr_version == 2 ? 2 : 3;
-    if (frame_generation == JNI_TRUE && requested_fsr_version != 3) {
-        configure_frame_generation_disabled();
-        return -20;
-    }
+        if (!command_buffer || !input_color_image || !output_color_image || !depth_image || !motion_vector_image
+                || input_color_image == output_color_image || (fsr_version != 2 && fsr_version != 3)
+                || render_width <= 0 || render_height <= 0 || output_width <= 0 || output_height <= 0
+                || (frame_generation && (!presentation_depth || !presentation_motion))
+                || !std::isfinite(jitter_x) || !std::isfinite(jitter_y)
+                || !std::isfinite(motion_vector_scale_x) || !std::isfinite(motion_vector_scale_y)
+                || !std::isfinite(sharpness) || !std::isfinite(frame_time_delta_ms)
+                || !std::isfinite(camera_near) || !std::isfinite(camera_far) || !std::isfinite(camera_fov_y)
+                || !std::isfinite(view_space_to_meters)
+                || !std::isfinite(camera_position_x) || !std::isfinite(camera_position_y) || !std::isfinite(camera_position_z)
+                || !std::isfinite(camera_up_x) || !std::isfinite(camera_up_y) || !std::isfinite(camera_up_z)
+                || !std::isfinite(camera_right_x) || !std::isfinite(camera_right_y) || !std::isfinite(camera_right_z)
+                || !std::isfinite(camera_forward_x) || !std::isfinite(camera_forward_y) || !std::isfinite(camera_forward_z)
+                || !(camera_near > 0) || !(camera_far > camera_near) || !(camera_fov_y > 0)) {
+            return -2;
+        }
 
-    if (frame_generation == JNI_TRUE && !g_frame_generation_ready) {
-        if (g_frame_generation_swapchain_context == nullptr
-                || g_frame_generation_swapchain == VK_NULL_HANDLE
-                || g_frame_generation_swapchain_backbuffer_format == FFX_API_SURFACE_FORMAT_UNKNOWN
-                || output_w != g_frame_generation_swapchain_width
-                || output_h != g_frame_generation_swapchain_height) {
+        uint32_t render_w = static_cast<uint32_t>(render_width);
+        uint32_t render_h = static_cast<uint32_t>(render_height);
+        uint32_t output_w = static_cast<uint32_t>(output_width);
+        uint32_t output_h = static_cast<uint32_t>(output_height);
+        int requested_fsr_version = fsr_version == 2 ? 2 : 3;
+        if (frame_generation == JNI_TRUE && requested_fsr_version != 3) {
+            configure_frame_generation_disabled();
             return -20;
         }
 
-        ffxReturnCode_t framegen_result = ensure_frame_generation_context(
-                g_frame_generation_swapchain_width,
-                g_frame_generation_swapchain_height,
-                g_frame_generation_swapchain_backbuffer_format);
-        if (framegen_result != FFX_API_RETURN_OK) {
-            return static_cast<jint>(framegen_result);
-        }
-    }
+        if (frame_generation == JNI_TRUE && !g_frame_generation_ready) {
+            if (g_frame_generation_swapchain_context == nullptr
+                    || g_frame_generation_swapchain == VK_NULL_HANDLE
+                    || g_frame_generation_swapchain_backbuffer_format == FFX_API_SURFACE_FORMAT_UNKNOWN
+                    || output_w != g_frame_generation_swapchain_width
+                    || output_h != g_frame_generation_swapchain_height) {
+                return -20;
+            }
 
-    ffxReturnCode_t result = ensure_upscale_context(requested_fsr_version, render_w, render_h, output_w, output_h);
-    if (result != FFX_API_RETURN_OK) {
-        return static_cast<jint>(result);
-    }
-
-    void* command_list = reinterpret_cast<void*>(static_cast<uintptr_t>(command_buffer));
-
-    ffxDispatchDescUpscale desc{};
-    desc.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
-    desc.commandList = command_list;
-    desc.color = color_input(input_color_image, render_w, render_h);
-    desc.depth = depth_input(depth_image, render_w, render_h);
-    desc.motionVectors = motion_input(motion_vector_image, render_w, render_h);
-    desc.reactive = mask_input(reactive_mask_image, render_w, render_h);
-    desc.transparencyAndComposition = mask_input(transparency_mask_image, render_w, render_h);
-    desc.output = output_color(output_color_image, output_w, output_h);
-    // Java retains projection/raster jitter. SR consumes the image-space Y convention:
-    // the scene projection applies -2 * jitter_y / render_height. Keep this conversion
-    // at the SR boundary; presentation-oriented frame-generation prepare is separate.
-    desc.jitterOffset = {jitter_x, -jitter_y};
-    desc.motionVectorScale = {motion_vector_scale_x, motion_vector_scale_y};
-    desc.renderSize = {render_w, render_h};
-    desc.upscaleSize = {output_w, output_h};
-    desc.enableSharpening = sharpness > 0.0f;
-    desc.sharpness = std::clamp(static_cast<float>(sharpness), 0.0f, 1.0f);
-    desc.frameTimeDelta = frame_time_delta_ms > 0.0f ? frame_time_delta_ms : 16.6667f;
-    desc.preExposure = 1.0f;
-    desc.reset = reset_history == JNI_TRUE;
-    // FidelityFX expects the projection-order plane values when reverse-Z is enabled.
-    desc.cameraNear = camera_far;
-    desc.cameraFar = camera_near;
-    desc.cameraFovAngleVertical = camera_fov_y;
-    desc.viewSpaceToMetersFactor = view_space_to_meters <= 0.0f ? 1.0f : view_space_to_meters;
-    desc.flags = 0;
-
-    result = g_ffx_dispatch(&g_upscale_context, &desc.header);
-    if (result != FFX_API_RETURN_OK) {
-        return static_cast<jint>(result);
-    }
-
-    if (frame_generation == JNI_TRUE) {
-        if (!g_frame_generation_ready
-                || g_frame_generation_context == nullptr
-                || g_frame_generation_swapchain_context == nullptr
-                || g_frame_generation_swapchain == VK_NULL_HANDLE) {
-            return -20;
+            ffxReturnCode_t framegen_result = ensure_frame_generation_context(
+                    g_frame_generation_swapchain_width,
+                    g_frame_generation_swapchain_height,
+                    g_frame_generation_swapchain_backbuffer_format);
+            if (framegen_result != FFX_API_RETURN_OK) {
+                return static_cast<jint>(framegen_result);
+            }
         }
 
-        // IDs advance whenever FidelityFX accepts a configured game frame. A gap explicitly
-        // resets SDK history after a skipped/failed present, superseded evaluation, or camera cut.
-        const bool force_frame_generation_reset = reset_history == JNI_TRUE
-                || g_frame_generation_reset_required
-                || g_frame_generation_prepared_for_present;
-        uint64_t frame_generation_id = g_frame_generation_last_configured_frame_id_initialized
-                ? g_frame_generation_last_configured_frame_id + (force_frame_generation_reset ? 2u : 1u)
-                : 0u;
-        g_frame_generation_prepared_for_present = false;
-        g_frame_generation_reset_required = true;
-
-        ffxConfigureDescFrameGeneration config{};
-        config.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
-        config.swapChain = reinterpret_cast<void*>(g_frame_generation_swapchain);
-        config.presentCallback = present_capture_enabled() ? diagnostic_present_callback : nullptr;
-        config.frameGenerationCallback = frame_generation_dispatch_callback;
-        config.frameGenerationCallbackUserContext = &g_frame_generation_context;
-        config.frameGenerationEnabled = true;
-        config.allowAsyncWorkloads = false;
-        config.HUDLessColor = {};
-        if (hudless_color_image != 0 && !(present_capture_enabled() && std::getenv("SALTS_FSR_DIAGNOSTIC_NO_HUDLESS"))) {
-            config.HUDLessColor = hudless_color(hudless_color_image, output_w, output_h);
-        }
-        if(present_capture_enabled())g_capture_hudless_input=config.HUDLessColor;
-        config.flags = 0;
-        config.onlyPresentGenerated = false;
-        config.generationRect = {
-                0,
-                0,
-                static_cast<int32_t>(output_w),
-                static_cast<int32_t>(output_h)
-        };
-        config.frameID = frame_generation_id;
-
-        result = g_ffx_configure(&g_frame_generation_context, &config.header);
+        ffxReturnCode_t result = ensure_upscale_context(requested_fsr_version, render_w, render_h, output_w, output_h);
         if (result != FFX_API_RETURN_OK) {
-            configure_frame_generation_disabled();
-            return static_cast<jint>(result);
-        }
-        // FidelityFX observes the ID at configure time, even if preparation or presentation later
-        // fails. Future reset gaps must therefore advance from the last configured ID rather than
-        // the last successfully presented frame.
-        g_frame_generation_last_configured_frame_id = frame_generation_id;
-        g_frame_generation_last_configured_frame_id_initialized = true;
-        g_frame_generation_pending_frame_id = frame_generation_id;
-
-        ffxDispatchDescFrameGenerationPrepareCameraInfo camera_info{};
-        camera_info.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_CAMERAINFO;
-        camera_info.cameraPosition[0] = camera_position_x;
-        camera_info.cameraPosition[1] = camera_position_y;
-        camera_info.cameraPosition[2] = camera_position_z;
-        camera_info.cameraUp[0] = camera_up_x;
-        camera_info.cameraUp[1] = camera_up_y;
-        camera_info.cameraUp[2] = camera_up_z;
-        camera_info.cameraRight[0] = camera_right_x;
-        camera_info.cameraRight[1] = camera_right_y;
-        camera_info.cameraRight[2] = camera_right_z;
-        camera_info.cameraForward[0] = camera_forward_x;
-        camera_info.cameraForward[1] = camera_forward_y;
-        camera_info.cameraForward[2] = camera_forward_z;
-
-        ffxDispatchDescFrameGenerationPrepare prepare{};
-        prepare.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE;
-        prepare.header.pNext = &camera_info.header;
-        prepare.frameID = frame_generation_id;
-        prepare.flags = 0;
-        prepare.commandList = command_list;
-        prepare.renderSize = {render_w, render_h};
-        prepare.jitterOffset = {jitter_x, -jitter_y};
-        prepare.motionVectorScale = {motion_vector_scale_x, motion_vector_scale_y};
-        prepare.frameTimeDelta = desc.frameTimeDelta;
-        prepare.unused_reset = force_frame_generation_reset;
-        prepare.cameraNear = camera_far;
-        prepare.cameraFar = camera_near;
-        prepare.cameraFovAngleVertical = camera_fov_y;
-        prepare.viewSpaceToMetersFactor = view_space_to_meters <= 0.0f ? 1.0f : view_space_to_meters;
-        prepare.depth = resource(g_presentation_depth_image,FFX_API_SURFACE_FORMAT_R32_FLOAT,
-                render_w,render_h,FFX_API_RESOURCE_USAGE_DEPTHTARGET,FFX_API_RESOURCE_STATE_GENERIC_READ);
-        prepare.motionVectors = resource(g_presentation_motion_image,FFX_API_SURFACE_FORMAT_R16G16_FLOAT,
-                render_w,render_h,FFX_API_RESOURCE_USAGE_READ_ONLY,FFX_API_RESOURCE_STATE_GENERIC_READ);
-
-        result = g_ffx_dispatch(&g_frame_generation_context, &prepare.header);
-        if (result != FFX_API_RETURN_OK) {
-            configure_frame_generation_disabled();
             return static_cast<jint>(result);
         }
 
-        ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceVK ui_config{};
-        ui_config.header.type = FFX_API_CONFIGURE_DESC_TYPE_FGSWAPCHAIN_REGISTERUIRESOURCE_VK;
-        ui_config.uiResource = {};
-        ui_config.flags = 0;
-        result = g_ffx_configure(&g_frame_generation_swapchain_context, &ui_config.header);
+        void* command_list = reinterpret_cast<void*>(static_cast<uintptr_t>(command_buffer));
+
+        ffxDispatchDescUpscale desc{};
+        desc.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
+        desc.commandList = command_list;
+        desc.color = color_input(input_color_image, render_w, render_h);
+        desc.depth = depth_input(depth_image, render_w, render_h);
+        desc.motionVectors = motion_input(motion_vector_image, render_w, render_h);
+        desc.reactive = mask_input(reactive_mask_image, render_w, render_h);
+        desc.transparencyAndComposition = mask_input(transparency_mask_image, render_w, render_h);
+        desc.output = output_color(output_color_image, output_w, output_h);
+        // Java retains projection/raster jitter. SR consumes the image-space Y convention:
+        // the scene projection applies -2 * jitter_y / render_height. Keep this conversion
+        // at the SR boundary; presentation-oriented frame-generation prepare is separate.
+        desc.jitterOffset = {jitter_x, -jitter_y};
+        desc.motionVectorScale = {motion_vector_scale_x, motion_vector_scale_y};
+        desc.renderSize = {render_w, render_h};
+        desc.upscaleSize = {output_w, output_h};
+        desc.enableSharpening = sharpness > 0.0f;
+        desc.sharpness = std::clamp(static_cast<float>(sharpness), 0.0f, 1.0f);
+        desc.frameTimeDelta = frame_time_delta_ms > 0.0f ? frame_time_delta_ms : 16.6667f;
+        desc.preExposure = 1.0f;
+        desc.reset = reset_history == JNI_TRUE;
+        // FidelityFX expects the projection-order plane values when reverse-Z is enabled.
+        desc.cameraNear = camera_far;
+        desc.cameraFar = camera_near;
+        desc.cameraFovAngleVertical = camera_fov_y;
+        desc.viewSpaceToMetersFactor = view_space_to_meters <= 0.0f ? 1.0f : view_space_to_meters;
+        desc.flags = 0;
+
+        result = g_ffx_dispatch(&g_upscale_context, &desc.header);
         if (result != FFX_API_RETURN_OK) {
-            configure_frame_generation_disabled();
             return static_cast<jint>(result);
         }
 
-        g_frame_generation_prepared_for_present = true;
-    } else if (g_frame_generation_context != nullptr) {
-        configure_frame_generation_disabled();
-    }
+        if (frame_generation == JNI_TRUE) {
+            if (!g_frame_generation_ready
+                    || g_frame_generation_context == nullptr
+                    || g_frame_generation_swapchain_context == nullptr
+                    || g_frame_generation_swapchain == VK_NULL_HANDLE) {
+                return -20;
+            }
 
-    return 0;
+            // IDs advance whenever FidelityFX accepts a configured game frame. A gap explicitly
+            // resets SDK history after a skipped/failed present, superseded evaluation, or camera cut.
+            const bool force_frame_generation_reset = reset_history == JNI_TRUE
+                    || g_frame_generation_reset_required
+                    || g_frame_generation_prepared_for_present;
+            uint64_t frame_generation_id = g_frame_generation_last_configured_frame_id_initialized
+                    ? g_frame_generation_last_configured_frame_id + (force_frame_generation_reset ? 2u : 1u)
+                    : 0u;
+            g_frame_generation_prepared_for_present = false;
+            g_frame_generation_reset_required = true;
+
+            ffxConfigureDescFrameGeneration config{};
+            config.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+            config.swapChain = reinterpret_cast<void*>(g_frame_generation_swapchain);
+            config.presentCallback = present_capture_enabled() ? diagnostic_present_callback : nullptr;
+            config.frameGenerationCallback = frame_generation_dispatch_callback;
+            config.frameGenerationCallbackUserContext = &g_frame_generation_context;
+            config.frameGenerationEnabled = true;
+            config.allowAsyncWorkloads = false;
+            config.HUDLessColor = {};
+            if (hudless_color_image != 0 && !(present_capture_enabled() && std::getenv("SALTS_FSR_DIAGNOSTIC_NO_HUDLESS"))) {
+                config.HUDLessColor = hudless_color(hudless_color_image, output_w, output_h);
+            }
+            if (present_capture_enabled()) {
+            std::lock_guard<std::mutex> capture_lock(g_capture_mutex);
+            g_capture_hudless_input = config.HUDLessColor;
+        }
+            config.flags = 0;
+            config.onlyPresentGenerated = false;
+            config.generationRect = {
+                    0,
+                    0,
+                    static_cast<int32_t>(output_w),
+                    static_cast<int32_t>(output_h)
+            };
+            config.frameID = frame_generation_id;
+
+            result = g_ffx_configure(&g_frame_generation_context, &config.header);
+            if (result != FFX_API_RETURN_OK) {
+                configure_frame_generation_disabled();
+                return static_cast<jint>(result);
+            }
+            // FidelityFX observes the ID at configure time, even if preparation or presentation later
+            // fails. Future reset gaps must therefore advance from the last configured ID rather than
+            // the last successfully presented frame.
+            g_frame_generation_last_configured_frame_id = frame_generation_id;
+            g_frame_generation_last_configured_frame_id_initialized = true;
+            g_frame_generation_pending_frame_id = frame_generation_id;
+
+            ffxDispatchDescFrameGenerationPrepareCameraInfo camera_info{};
+            camera_info.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_CAMERAINFO;
+            camera_info.cameraPosition[0] = camera_position_x;
+            camera_info.cameraPosition[1] = camera_position_y;
+            camera_info.cameraPosition[2] = camera_position_z;
+            camera_info.cameraUp[0] = camera_up_x;
+            camera_info.cameraUp[1] = camera_up_y;
+            camera_info.cameraUp[2] = camera_up_z;
+            camera_info.cameraRight[0] = camera_right_x;
+            camera_info.cameraRight[1] = camera_right_y;
+            camera_info.cameraRight[2] = camera_right_z;
+            camera_info.cameraForward[0] = camera_forward_x;
+            camera_info.cameraForward[1] = camera_forward_y;
+            camera_info.cameraForward[2] = camera_forward_z;
+
+            ffxDispatchDescFrameGenerationPrepare prepare{};
+            prepare.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE;
+            prepare.header.pNext = &camera_info.header;
+            prepare.frameID = frame_generation_id;
+            prepare.flags = 0;
+            prepare.commandList = command_list;
+            prepare.renderSize = {render_w, render_h};
+            prepare.jitterOffset = {jitter_x, -jitter_y};
+            prepare.motionVectorScale = {motion_vector_scale_x, motion_vector_scale_y};
+            prepare.frameTimeDelta = desc.frameTimeDelta;
+            prepare.unused_reset = force_frame_generation_reset;
+            prepare.cameraNear = camera_far;
+            prepare.cameraFar = camera_near;
+            prepare.cameraFovAngleVertical = camera_fov_y;
+            prepare.viewSpaceToMetersFactor = view_space_to_meters <= 0.0f ? 1.0f : view_space_to_meters;
+            prepare.depth = resource(presentation_depth,FFX_API_SURFACE_FORMAT_R32_FLOAT,
+                    render_w,render_h,FFX_API_RESOURCE_USAGE_DEPTHTARGET,FFX_API_RESOURCE_STATE_GENERIC_READ);
+            prepare.motionVectors = resource(presentation_motion,FFX_API_SURFACE_FORMAT_R16G16_FLOAT,
+                    render_w,render_h,FFX_API_RESOURCE_USAGE_READ_ONLY,FFX_API_RESOURCE_STATE_GENERIC_READ);
+
+            result = g_ffx_dispatch(&g_frame_generation_context, &prepare.header);
+            if (result != FFX_API_RETURN_OK) {
+                configure_frame_generation_disabled();
+                return static_cast<jint>(result);
+            }
+
+            ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceVK ui_config{};
+            ui_config.header.type = FFX_API_CONFIGURE_DESC_TYPE_FGSWAPCHAIN_REGISTERUIRESOURCE_VK;
+            ui_config.uiResource = {};
+            ui_config.flags = 0;
+            result = g_ffx_configure(&g_frame_generation_swapchain_context, &ui_config.header);
+            if (result != FFX_API_RETURN_OK) {
+                configure_frame_generation_disabled();
+                return static_cast<jint>(result);
+            }
+
+            g_frame_generation_prepared_for_present = true;
+        } else if (g_frame_generation_context != nullptr) {
+            configure_frame_generation_disabled();
+        }
+
+        return 0;
 #endif
+    });
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_releaseRenderResourcesNative(JNIEnv*,jclass) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_releaseRenderResourcesNative(JNIEnv* env,jclass) {
+    return guarded<void>(env, [&]() -> void {
+        std::lock_guard<std::mutex> lock(g_mutex);
 #if defined(SALTS_FSR_WITH_FFX_SDK)
-    destroy_frame_generation_context();
-    destroy_upscale_context();
+        destroy_frame_generation_context();
+        destroy_upscale_context();
 #endif
+    });
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_shutdownNative(
-        JNIEnv*,
+        JNIEnv* env,
         jclass) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    return guarded<void>(env, [&]() -> void {
+        std::lock_guard<std::mutex> lock(g_mutex);
 
 #if defined(SALTS_FSR_WITH_FFX_SDK)
-    destroy_frame_generation_swapchain_context();
-    destroy_upscale_context();
-    unload_library(g_ffx_module);
-    unload_library(g_vulkan_module);
-    g_ffx_module = nullptr;
-    g_vulkan_module = nullptr;
-    g_ffx_create_context = nullptr;
-    g_ffx_destroy_context = nullptr;
-    g_ffx_configure = nullptr;
-    g_ffx_query = nullptr;
-    g_ffx_dispatch = nullptr;
-    g_vk_get_instance_proc_addr = nullptr;
-    g_vk_get_device_proc_addr = nullptr;
-    g_vk_get_physical_device_surface_support_khr = nullptr;
-    g_vk_get_physical_device_queue_family_properties = nullptr;
-    g_vk_queue_wait_idle = nullptr;
-    g_vk_instance = VK_NULL_HANDLE;
-    g_vk_physical_device = VK_NULL_HANDLE;
-    g_vk_device = VK_NULL_HANDLE;
-    g_vk_graphics_queue = VK_NULL_HANDLE;
-    g_vk_graphics_queue_family = 0;
-    g_vk_frame_generation_async_compute_queue = VK_NULL_HANDLE;
-    g_vk_frame_generation_async_compute_queue_family = 0;
-    g_vk_frame_generation_present_queue = VK_NULL_HANDLE;
-    g_vk_frame_generation_present_queue_family = 0;
-    g_vk_frame_generation_image_acquire_queue = VK_NULL_HANDLE;
-    g_vk_frame_generation_image_acquire_queue_family = 0;
-    g_frame_generation_queues_available = false;
-    g_fsr2_version_id = 0;
-    g_fsr3_version_id = 0;
-    g_frame_generation_provider_available = false;
-    g_frame_generation_swapchain_provider_available = false;
+        destroy_frame_generation_swapchain_context();
+        destroy_upscale_context();
+        unload_runtime();
 #endif
 
-    g_initialized = false;
-    g_upscaling_supported = false;
-    g_frame_generation_ready = false;
+        g_initialized = false;
+        g_upscaling_supported = false;
+        g_frame_generation_ready = false;
+    });
+}
+
+// The JVM resolves JNI exports lazily. Reject an incomplete override before
+// it can own a device, a swapchain or a function pointer.
+extern "C" JNIEXPORT jint JNICALL
+Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_negotiateNative(JNIEnv* env, jclass, jclass frameType) {
+#if defined(SALTS_FSR_WITH_FFX_SDK)
+    auto self = &Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_negotiateNative;
+#if defined(_WIN32)
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(self), &module)) return 0;
+#else
+    Dl_info info{};
+    if (!dladdr(reinterpret_cast<void*>(self), &info)) return 0;
+    auto module = dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD);
+    if (!module) return 0;
+#endif
+#define REQUIRED(name) "Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_" #name
+    const char* required[] = {
+        REQUIRED(initializeNative),
+        REQUIRED(isUpscalingSupportedNative),
+        REQUIRED(isFrameGenerationSupportedNative),
+        REQUIRED(isFrameGenerationSwapchainActiveNative),
+        REQUIRED(isFrameGenerationSwapchainOwnedNative),
+        REQUIRED(waitForPresentsNative),
+        REQUIRED(disableFrameGenerationNative),
+        REQUIRED(discardPreparedFrameNative),
+        REQUIRED(flushDiagnosticCaptureNative),
+        REQUIRED(readPresentStatisticsNative),
+        REQUIRED(createFrameGenerationSwapchainNative),
+        REQUIRED(destroyFrameGenerationSwapchainNative),
+        REQUIRED(getFrameGenerationSwapchainImagesNative),
+        REQUIRED(acquireNextFrameGenerationImageNative),
+        REQUIRED(presentFrameGenerationSwapchainNative),
+        REQUIRED(queryOptimalSettingsNative),
+        REQUIRED(evaluateFrameNative),
+        REQUIRED(releaseRenderResourcesNative),
+        REQUIRED(shutdownNative),
+    };
+#undef REQUIRED
+    bool complete = std::all_of(std::begin(required), std::end(required),
+        [&](const char* name) { return load_symbol(module, name) != nullptr; });
+#if !defined(_WIN32)
+    dlclose(module);
+#endif
+    return complete && fields.resolve(env, frameType) ? 1 : 0;
+#else
+    return 0;
+#endif
 }

@@ -161,7 +161,17 @@ Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_dlss_DlssNat
 
 extern "C" JNIEXPORT jint JNICALL
 Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_dlss_DlssNativeBridge_abiVersionNative(JNIEnv*, jclass) {
-    return 5;
+    return 6;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_dlss_DlssNativeBridge_clearCompatibilityActiveNative(
+        JNIEnv*, jclass, jlong device) {
+#if defined(SALTS_DLSS_WITH_STREAMLINE) && defined(_WIN32)
+    return salts::dlss_clear::attached(reinterpret_cast<void*>(device)) ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -535,8 +545,10 @@ Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_dlss_DlssNat
     std::lock_guard<std::mutex> lock(g_mutex);
 #if defined(SALTS_DLSS_WITH_STREAMLINE)
     if (g_initialized) {
-        slFreeResources(sl::kFeatureDLSS, sl::ViewportHandle{0});
+        if (g_supported) slFreeResources(sl::kFeatureDLSS, sl::ViewportHandle{0});
         slShutdown();
+        g_beforePresent = nullptr;
+        g_afterPresent = nullptr;
     }
 #endif
     g_initialized = false;

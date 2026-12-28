@@ -72,6 +72,14 @@ public final class TemporalView {
         return jittered;
     }
 
+    /** Clear identity references as well as invalidating history when leaving the world. */
+    public void disconnect() {
+        invalidate();
+        world = perspective = cameraEntity = null;
+        mode = null;
+        lastCaptureNanos = 0;
+    }
+
     public void invalidate() {
         pendingReset = true; historyValid = false; initialized = false; captured = false; phase = 0;
         jitterX = jitterY = previousJitterX = previousJitterY = 0;
@@ -80,6 +88,8 @@ public final class TemporalView {
     public boolean captured() { return captured; }
     public float[] nativeJitteredProjection() { return nativeJitteredProjection.get(new float[16]); }
     public boolean resetHistory() { return reset || !historyValid; }
+    /** Keep this frame's captured matrices, but never sample a retired history pair. */
+    void historyReplaced() { reset = true; historyValid = false; }
     public void resolved() { historyValid = true; }
     public float jitterX() { return jitterX; }
     public float jitterY() { return jitterY; }
@@ -145,9 +155,10 @@ public final class TemporalView {
 
     public ByteBuffer sgsrUniforms(int outputWidth, int outputHeight, int stillFrames) {
         var flipZ = new Matrix4f().m22(-1).m32(1);
-        var clipToPrevious = new Matrix4f(flipZ).mul(previous).mul(new Matrix4f(current).invert()).mul(flipZ);
+        var inverseCurrent = new Matrix4f(current).invert();
+        var clipToPrevious = new Matrix4f(flipZ).mul(previous).mul(inverseCurrent).mul(flipZ);
         double area = (double) outputWidth * outputHeight / ((double) width * height);
-        var data = buffer(128);
+        var data = buffer(192);
         matrix(data, clipToPrevious);
         data.putFloat(width).putFloat(height).putFloat(outputWidth).putFloat(outputHeight);
         data.putFloat(1f / width).putFloat(1f / height).putFloat(1f / outputWidth).putFloat(1f / outputHeight);
@@ -156,6 +167,8 @@ public final class TemporalView {
         data.putFloat((float) Math.tan(fovY * .5) * width / height);
         boolean still = cameraStill();
         data.putFloat(stillFrames > 5 ? .3f : 0).putFloat(resetHistory() ? 1 : 0).putInt(still ? 1 : 0);
+        var rotationOnly = new Matrix4f(previous).translate(translationX, translationY, translationZ);
+        matrix(data, new Matrix4f(flipZ).mul(rotationOnly).mul(inverseCurrent).mul(flipZ));
         return data.flip();
     }
 

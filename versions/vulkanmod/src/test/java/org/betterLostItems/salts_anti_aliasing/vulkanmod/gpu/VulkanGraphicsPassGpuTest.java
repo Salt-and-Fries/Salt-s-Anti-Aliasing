@@ -8,6 +8,8 @@ import org.betterLostItems.salts_anti_aliasing.client.config.SsaaScaleLevel;
 import org.betterLostItems.salts_anti_aliasing.client.config.RenderTuning;
 import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.util.shaderc.Shaderc;
@@ -23,6 +25,189 @@ import static org.lwjgl.vulkan.VK10.*;
 
 @EnabledIfSystemProperty(named = "salts.gpuValidation", matches = "true")
 class VulkanGraphicsPassGpuTest {
+    @Test void classicPassCanClearThenResumeWithoutDynamicRendering() {
+        try (var gpu = new HeadlessVulkan();
+             var color = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var depth = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
+             var pixels = new VulkanHostBuffer(gpu.context, 16 * 16 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+             var pass = new VulkanClassicPass(gpu.context.device(), color.format, depth.format);
+             var stack = MemoryStack.stackPush()) {
+            gpu.begin();
+            pass.begin(gpu.commands, stack, color, depth, true);
+            vkCmdEndRenderPass(gpu.commands);
+            color.clear(gpu.commands, .25f, .5f, .75f, 1);
+            pass.begin(gpu.commands, stack, color, depth, false);
+            vkCmdEndRenderPass(gpu.commands);
+            copy(gpu, color, pixels);
+            gpu.submit();
+            assertEquals(128, Byte.toUnsignedInt(pixels.read().get(1)), 1);
+        }
+    }
+
+    @Test void vertexPrefixNeverTouchesTheHighWaterTailAndUniformPaddingRemainsDeterministic() {
+        try (var gpu = new HeadlessVulkan();
+             var stream = new VulkanHostBuffer(gpu.context, 1 << 20, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
+            var large = ByteBuffer.allocate(1 << 20);
+            large.put(144, (byte) 99);
+            large.put(large.capacity() - 1, (byte) 88);
+            stream.write(large);
+            assertEquals(144, stream.writeVertices(ByteBuffer.allocate(144)));
+            var data = stream.read();
+            assertEquals(99, data.get(144));
+            assertEquals(88, data.get(data.capacity() - 1));
+            stream.write(ByteBuffer.allocate(144));
+            assertEquals(0, stream.read().get(144));
+        }
+    }
+
+    @Test void switchingEqualSizeEffectsRetiresTheirImagesAndPreservesHistoryAcrossSharpenEdits() {
+        var config = new AntiAliasingConfig();
+        var camera = new TemporalView();
+        float fov = (float) Math.toRadians(70);
+        var projection = new Matrix4f().setPerspective(fov, 1, .05f, 256, true);
+        long base = VulkanImageResource.ownedBytes();
+        try (var gpu = new HeadlessVulkan();
+             var scene = VulkanImageResource.create(gpu.context, 32, 32, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var depth = VulkanImageResource.create(gpu.context, 32, 32, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
+             var pixels = new VulkanHostBuffer(gpu.context, 32 * 32 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+             var effects = new VulkanPostEffects(gpu.context, 2)) {
+            long before = VulkanImageResource.ownedBytes();
+            for (int run = 0; run < 3; run++) {
+                config.mode = AntiAliasingMode.TAA;
+                config.tuning.debugView = RenderTuning.DebugView.HISTORY_WEIGHT;
+                for (int i = 0; i < 3; ++i) {
+                    config.sharpenStrength = .25f * i;
+                    camera.prepare(this, this, this, config, 32, 32, 32);
+                    camera.capture(projection, new Matrix4f(), 0, 0, 0, 0, 0, fov);
+                    gpu.begin();
+                    scene.clear(gpu.commands, .25f, .5f, .75f, 1);
+                    depth.clearDepth(gpu.commands, 1);
+                    effects.apply(gpu.commands, i % 2, config, scene, depth, scene, camera);
+                    copy(gpu, scene, pixels);
+                    gpu.submit();
+                    if (i > 0) assertTrue(Byte.toUnsignedInt(pixels.read().get((16 * 32 + 16) * 4)) > 180);
+                }
+                long taa = VulkanImageResource.ownedBytes();
+                config.sharpenStrength = 0;
+                config.tuning.debugView = RenderTuning.DebugView.NONE;
+                for (var mode : List.of(AntiAliasingMode.FXAA, AntiAliasingMode.OFF)) {
+                    config.mode = mode;
+                    camera.disconnect();
+                    gpu.begin();
+                    scene.clear(gpu.commands, .25f, .5f, .75f, 1);
+                    effects.apply(gpu.commands, 1, config, scene, depth, scene, camera);
+                    gpu.submit();
+                    assertTrue(VulkanImageResource.ownedBytes() < taa);
+                }
+                assertEquals(before, VulkanImageResource.ownedBytes());
+            }
+        }
+        assertEquals(base, VulkanImageResource.ownedBytes());
+    }
+
+    @Test void screenshotPreflightsMissingUsageAndResumesRecordingOnDownloadFailure() {
+        try (var gpu = new HeadlessVulkan();
+             var scene = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1)) {
+            org.betterLostItems.salts_anti_aliasing.vulkanmod.AcquiredImageWait.acquired(VK_SUCCESS, 0);
+            for (int usage : new int[]{0, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT}) {
+                gpu.begin();
+                scene.clear(gpu.commands, .25f, .5f, .75f, 1);
+                scene.transition(gpu.commands, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                var calls = new java.util.ArrayList<String>();
+                try (var image = VulkanImageResource.borrow(gpu.context, scene.image, scene.view, 16, 16, scene.format,
+                        scene.aspect, 1, scene.layout(), null, usage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+                    var error = assertThrows(IllegalStateException.class, () -> VulkanScreenshot.download(
+                            gpu.context, gpu.queue, gpu.commands, image, () -> calls.add("end"), () -> calls.add("fences"),
+                            handle -> {
+                                assertEquals(usage == VK_IMAGE_USAGE_TRANSFER_SRC_BIT, handle == scene.image);
+                                throw new IllegalStateException("download failed");
+                            }, () -> calls.add("resume")));
+                    assertEquals(usage == 0 ? List.of() : List.of("end", "fences", "resume"), calls);
+                    if (usage != 0) assertEquals("download failed", error.getMessage());
+                    assertEquals(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, image.layout());
+                }
+                gpu.submit();
+            }
+        }
+    }
+
+    @Test void opaqueCaptureWithoutTransferUsageSurvivesTheFollowingEffectChange() {
+        try (var gpu = new HeadlessVulkan();
+             var scene = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var opaque = VulkanImageResource.create(gpu.context, 16, 16, scene.format, scene.aspect, 1);
+             var pixels = new VulkanHostBuffer(gpu.context, 16 * 16 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+             var effects = new VulkanPostEffects(gpu.context, 1)) {
+            var config = new AntiAliasingConfig();
+            for (var mode : List.of(AntiAliasingMode.OFF, AntiAliasingMode.FXAA)) {
+                gpu.begin();
+                scene.clear(gpu.commands, .25f, .5f, .75f, 1);
+                scene.transition(gpu.commands, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                try (var image = VulkanImageResource.borrow(gpu.context, scene.image, scene.view, 16, 16, scene.format,
+                        scene.aspect, 1, scene.layout(), null, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+                    effects.opaque(null);
+                    assertTrue(effects.captureOpaque(gpu.commands, 0, image, opaque));
+                    assertEquals(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, image.layout());
+                    assertFalse(effects.captureOpaque(gpu.commands, 0, image, opaque));
+                }
+                config.mode = mode;
+                // Switching modes can retire the post-process arenas before these commands submit.
+                effects.apply(gpu.commands, 0, config, scene, null, scene, null);
+                copy(gpu, opaque, pixels);
+                gpu.submit();
+                var data = pixels.read();
+                assertEquals(64, Byte.toUnsignedInt(data.get(0)), 1);
+                assertEquals(191, Byte.toUnsignedInt(data.get(data.capacity() - 2)), 1);
+            }
+        }
+    }
+
+    @Test void graphicsOnlyDestinationRendersFxaaAndCanRecoverAfterProviderRejection() {
+        var config = new AntiAliasingConfig();
+        var camera = new TemporalView();
+        float fov = (float) Math.toRadians(70);
+        try (var gpu = new HeadlessVulkan();
+             var scene = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var depth = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
+             var actual = VulkanImageResource.create(gpu.context, 32, 32, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+             var output = VulkanImageResource.borrow(gpu.context, actual.image, actual.view, 32, 32, actual.format,
+                     actual.aspect, 1, VK_IMAGE_LAYOUT_UNDEFINED, null, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+             var pixels = new VulkanHostBuffer(gpu.context, 32 * 32 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+             var effects = new VulkanPostEffects(gpu.context, 1)) {
+            effects.vendor(new VendorUpscaler() {
+                @Override public void evaluate(Frame frame) {
+                    assertNull(frame.reactive());
+                    assertNull(frame.transparency());
+                    assertNull(frame.opaque());
+                    assertNull(frame.hudless());
+                    throw new IllegalStateException("Test dispatch rejection");
+                }
+                @Override public void retire() {}
+            });
+            for (var mode : List.of(AntiAliasingMode.FXAA, AntiAliasingMode.XESS_SUPER_RESOLUTION,
+                    AntiAliasingMode.DLSS_SUPER_RESOLUTION, AntiAliasingMode.FXAA)) {
+                config.mode = mode;
+                camera.prepare(this, this, this, config, 16, 16, 32);
+                camera.capture(new Matrix4f().setPerspective(fov, 1, .05f, 256, true), new Matrix4f(), 0, 0, 0, 0, 0, fov);
+                gpu.begin();
+                scene.clear(gpu.commands, .25f, .5f, .75f, 1);
+                depth.clearDepth(gpu.commands, 1);
+                if (mode == AntiAliasingMode.FXAA) {
+                    effects.apply(gpu.commands, 0, config, scene, depth, output, camera);
+                } else {
+                    var failed = assertThrows(IllegalStateException.class, () ->
+                            effects.apply(gpu.commands, 0, config, scene, depth, output, camera));
+                    assertEquals("Test dispatch rejection", failed.getMessage());
+                    effects.restoreColor(gpu.commands, 0, scene, output);
+                }
+                copy(gpu, output, pixels);
+                gpu.submit();
+                var data = pixels.read();
+                assertEquals(64, Byte.toUnsignedInt(data.get(0)), 1);
+                assertEquals(191, Byte.toUnsignedInt(data.get(data.capacity() - 2)), 1);
+            }
+        }
+    }
+
     @Test void multisampleResolveFollowsTheFinalLayoutOfTheOwnersPass() {
         try (var gpu = new HeadlessVulkan(true);
              var color = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
@@ -69,6 +254,8 @@ class VulkanGraphicsPassGpuTest {
             effects.opaque(opaque);
             effects.vendor(new VendorUpscaler() {
                 @Override public void evaluate(Frame frame) {
+                    assertEquals(frame.config().mode.usesFsrFrameGeneration()
+                            && frame.config().tuning.debugView == RenderTuning.DebugView.NONE, frame.hudless() != null);
                     colors.add(frame.color().image);
                     opaques.add(frame.opaque().image);
                     copy(gpu, frame.reactive(), mask);
@@ -101,6 +288,17 @@ class VulkanGraphicsPassGpuTest {
                     assertNotEquals(images.get(0), images.get(1), mode + " overwrote the previous linear input");
                     assertEquals(images.get(0), images.get(2));
                     assertEquals(images.get(1), images.get(3));
+                }
+                if (mode.usesFsrFrameGeneration()) {
+                    config.tuning.debugView = RenderTuning.DebugView.MOTION_VECTORS;
+                    camera.prepare(this, this, this, config, 16, 16, 32);
+                    camera.capture(projection, new Matrix4f(), 0, 0, 0, 0, 0, fov);
+                    assertFalse(camera.resetHistory());
+                    gpu.begin();
+                    effects.apply(gpu.commands, 0, config, scene, depth, output, camera);
+                    gpu.submit();
+                    assertTrue(camera.resetHistory(), "Fresh targets must not use discarded history");
+                    assertTrue(camera.captured(), "A memory reset must retain the current camera");
                 }
             }
         }
@@ -400,17 +598,19 @@ class VulkanGraphicsPassGpuTest {
         }
     }
 
-    @Test void overlaysObjectVelocityOnlyAtMatchingDepthAndPreservesCameraFlowElsewhere() {
+    @ParameterizedTest
+    @CsvSource({"false, 0.25", "true, 0.25", "true, 0"})
+    void overlaysObjectVelocityOnlyAtMatchingDepthAndPreservesCameraFlowElsewhere(boolean sgsr, float shift) {
         try (var gpu = new HeadlessVulkan();
              var depth = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
              var motion = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT, 1);
-             var pass = VulkanGraphicsPass.motion(gpu.context, motion.format, false);
+             var pass = VulkanGraphicsPass.motion(gpu.context, motion.format, sgsr);
              var frame = new VulkanFrameResources();
              var readback = new VulkanHostBuffer(gpu.context, 16 * 16 * 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
             var vertices = ByteBuffer.allocate(72).order(ByteOrder.nativeOrder());
             for (var position : new float[][]{{-.75f, -.75f}, {.75f, -.75f}, {0, .75f}})
                 vertices.putFloat(position[0]).putFloat(position[1]).putFloat(.5f)
-                        .putFloat(position[0] + .25f).putFloat(position[1]).putFloat(.5f);
+                        .putFloat(position[0] + shift).putFloat(position[1]).putFloat(.5f);
             vertices.flip();
             var config = ByteBuffer.allocate(160).order(ByteOrder.nativeOrder());
             for (int matrix = 0; matrix < 2; matrix++) for (float value : new org.joml.Matrix4f().get(new float[16])) config.putFloat(value);
@@ -426,7 +626,11 @@ class VulkanGraphicsPassGpuTest {
                 copy(gpu, motion, readback); gpu.submit();
                 var pixels = readback.read();
                 int center = (8 * 16 + 8) * 16;
-                assertEquals(sceneDepth == .5f ? 2f : .125f, pixels.getFloat(center), .00001f);
+                assertEquals(sceneDepth == .5f ? (sgsr ? -shift : 2f) : .125f, pixels.getFloat(center), .00001f);
+                if (sgsr) {
+                    assertEquals(sceneDepth == .5f ? 1f : 0f, pixels.getFloat(center + 8));
+                    assertEquals(0f, pixels.getFloat(8), "Untouched pixels need invalid motion");
+                }
                 assertEquals(sceneDepth == .5f ? 0f : .25f, pixels.getFloat(center + 4), .00001f);
                 assertEquals(.125f, pixels.getFloat(0), .00001f);
                 assertEquals(.25f, pixels.getFloat(4), .00001f);
@@ -442,23 +646,26 @@ class VulkanGraphicsPassGpuTest {
                     .mipLevel(0).baseArrayLayer(0).layerCount(1);
             copy.imageOffset().set(0, 0, 0); copy.imageExtent().set(image.width, image.height, 1);
             vkCmdCopyImageToBuffer(gpu.commands, image.image, image.layout(), buffer.buffer, copy);
+            buffer.prepareHostRead(gpu.commands);
         }
     }
 
-    @Test void particleVelocityRespectsAlphaOpaqueOcclusionAndNearestParticleDepth() {
+    @ParameterizedTest
+    @CsvSource({"false, 0.25", "true, 0.25", "true, 0"})
+    void particleVelocityRespectsAlphaOpaqueOcclusionAndNearestParticleDepth(boolean sgsr, float shift) {
         try (var gpu = new HeadlessVulkan();
              var opaque = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
              var nearest = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
              var atlas = VulkanImageResource.create(gpu.context, 1, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
              var motion = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT, 1);
-             var pass = VulkanGraphicsPass.particles(gpu.context, motion.format, false);
+             var pass = VulkanGraphicsPass.particles(gpu.context, motion.format, sgsr);
              var frame = new VulkanFrameResources();
              var readback = new VulkanHostBuffer(gpu.context, 16 * 16 * 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
             var vertices = ByteBuffer.allocate(240).order(ByteOrder.nativeOrder());
             for (float depth : new float[]{.8f, .6f})
                 for (var position : new float[][]{{-.75f, -.75f}, {.75f, -.75f}, {0, .75f}})
                     vertices.putFloat(position[0]).putFloat(position[1]).putFloat(depth)
-                            .putFloat(position[0] + (depth == .8f ? .25f : .5f)).putFloat(position[1]).putFloat(depth)
+                            .putFloat(position[0] + (depth == .8f ? shift : .5f)).putFloat(position[1]).putFloat(depth)
                             .putFloat(.5f).putFloat(.5f).putFloat(1).putFloat(.5f);
             vertices.flip();
             var config = ByteBuffer.allocate(160).order(ByteOrder.nativeOrder());
@@ -476,7 +683,13 @@ class VulkanGraphicsPassGpuTest {
                         Map.of("ParticleMotionConfig", config), vertices);
                 copy(gpu, motion, readback); gpu.submit();
                 var pixels = readback.read();
-                assertEquals(scenario[2], pixels.getFloat((8 * 16 + 8) * 16), .00001f);
+                int center = (8 * 16 + 8) * 16;
+                boolean visible = scenario[2] == 2f;
+                assertEquals(sgsr && visible ? -shift : scenario[2], pixels.getFloat(center), .00001f);
+                if (sgsr) {
+                    assertEquals(visible ? 1f : 0f, pixels.getFloat(center + 8));
+                    assertEquals(0f, pixels.getFloat(8), "Untouched pixels need invalid motion");
+                }
                 assertEquals(.125f, pixels.getFloat(0), .00001f);
                 assertEquals(.25f, pixels.getFloat(4), .00001f);
             }

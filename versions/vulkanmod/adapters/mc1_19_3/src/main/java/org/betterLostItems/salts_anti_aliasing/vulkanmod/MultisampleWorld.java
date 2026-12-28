@@ -17,6 +17,9 @@ public final class MultisampleWorld extends LegacyFramebuffer implements AutoClo
         this.alphaToCoverage = coverage; this.hand = hand;
     }
     public int samples() { return target.samples; }
+    public boolean coverage() { return alphaToCoverage; }
+    public static int cachedPasses() { return 0; }
+    public int supportedSamples() { return target.supportedSamples; }
     public long begunPasses() { return begunPasses; }
     public static void clearPasses() {}
     public void seedHand(VkCommandBuffer commands, VulkanFrameResources frame, VulkanImageResource color, VulkanImageResource depth) {

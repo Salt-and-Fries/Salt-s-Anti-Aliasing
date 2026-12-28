@@ -139,6 +139,7 @@ public final class VulkanSceneScaleController {
                 ensureSceneTarget(sceneWidth, sceneHeight, mainTarget.useDepth);
                 spatialInput.prepare(config, mainTarget);
             } catch (RuntimeException exception) {
+                VulkanFailures.requireRecoverable(exception);
                 rejectSceneSetupUntilConfigurationChanges(setupSignature, sceneWidth, sceneHeight, exception);
                 return;
             }
@@ -148,6 +149,7 @@ public final class VulkanSceneScaleController {
             this.activeMode = config.mode;
             active = true;
         } catch (RuntimeException exception) {
+            VulkanFailures.requireRecoverable(exception);
             disableAfterFailure("Disabling scene scaling after a setup failure", exception);
         }
     }
@@ -183,8 +185,7 @@ public final class VulkanSceneScaleController {
                 }
             }
         } catch (RuntimeException exception) {
-            try { resolveSceneColor(sceneTarget, mainTarget); }
-            catch (RuntimeException fallback) { exception.addSuppressed(fallback); }
+            VulkanFailures.restore(exception, () -> resolveSceneColor(sceneTarget, mainTarget));
             disableAfterFailure("Disabling scene scaling after a resolve failure", exception);
         } finally {
             resourcePool.endFrame();
@@ -276,7 +277,7 @@ public final class VulkanSceneScaleController {
     private void ensureSceneTarget(int width, int height, boolean useDepth) {
         if (sceneTarget == null || sceneTarget.useDepth != useDepth) {
             destroyResources();
-            sceneTarget = new TextureTarget(TARGET_LABEL, width, height, true, GpuFormat.RGBA8_UNORM);
+            sceneTarget = new OwnedTextureTarget(TARGET_LABEL, width, height, true, GpuFormat.RGBA8_UNORM);
             MetricsDiagnostics.info(
                     "vulkan.scene_scale",
                     "target_created",
@@ -471,7 +472,7 @@ public final class VulkanSceneScaleController {
             }
             int width = config.inputDimension(output.width), height = config.inputDimension(output.height);
             if (downsampled == null)
-                downsampled = new TextureTarget("Salt's SSAA Upscaler Input", width, height, false, GpuFormat.RGBA8_UNORM);
+                downsampled = new OwnedTextureTarget("Salt's SSAA Upscaler Input", width, height, false, GpuFormat.RGBA8_UNORM);
             else if (downsampled.width != width || downsampled.height != height)
                 downsampled.resize(width, height);
         }
@@ -514,8 +515,8 @@ public final class VulkanSceneScaleController {
         }
 
         void report(AntiAliasingConfig config, TextureTarget input) {
-            if (failure == null) RenderingHealth.success(config.mode, input.width, input.height);
-            else RenderingHealth.failure(config.mode, failure);
+            RenderingHealth.success(config.mode, input.width, input.height);
+            if (failure != null) RenderingHealth.secondaryFailure(failure);
         }
     }
 
@@ -602,6 +603,12 @@ public final class VulkanSceneScaleController {
     /**
      * Coordinates destroy resources within the anti-aliasing render, configuration, or compatibility flow.
      */
+    void releaseAfterIdle() {
+        clearFrameState();
+        resourcePool.clear();
+        destroyResources();
+    }
+
     private void destroyResources() {
         spatialInput.clear();
         if (sceneTarget != null) {
@@ -662,7 +669,7 @@ public final class VulkanSceneScaleController {
     /**
      * Coordinates clear frame state within the anti-aliasing render, configuration, or compatibility flow.
      */
-    private void clearFrameState() {
+    void clearFrameState() {
         active = false;
         mainTarget = null;
         activeMode = AntiAliasingMode.OFF;

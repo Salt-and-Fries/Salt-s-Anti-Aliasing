@@ -78,3 +78,32 @@ scanout times or input-latency measurements. Leave this variable unset for ordin
 
 Presentation draining also waits for the SDK presenter CPU to finish its Vulkan queue
 calls; a GPU timeline signal alone occurs before vkQueuePresentKHR returns.
+
+## Bridge and presentation verification
+
+JNI ABI 1 negotiates the required entry points and the named Java frame fields
+before device initialization. File and directory selections resolve to one
+absolute runtime path. A bridge already loaded into the JVM requires a restart
+to change. An explicit runtime without the checked presentation extension can
+still provide FSR 2/3 upscaling. Frame generation needs the patched runtime.
+The optional log path accepts an append-only file or an existing directory.
+
+Build-FidelityFxRuntime.ps1 links the runtime's static backend into a Win32
+Vulkan swapchain test. Two independent client processes each exercise 61 cases
+across game and present queue composition. The suite injects partial allocation,
+acquisition, command recording, queue submission and presentation failures.
+The public provider is tested with denied outer and inner allocations. Both
+composition modes reject failed UI callbacks with interpolation disabled.
+A test generation callback records a real Vulkan image write, without requiring
+upscaler input. A rejected callback must present only the real image and reset
+history. Tests count accepted and generated frames after immediate drains and
+after 12 overlapping game frames. The 30-second watchdog covers both clients,
+including worker shutdown. Set SALTS_VALIDATE_PRESENT=1 with a discoverable
+VK_LAYER_KHRONOS_validation to enable synchronization validation.
+
+Configure the bridge with -DSALTS_FSR_BUILD_TESTS=ON and run
+ctest --test-dir build/fsr_bridge -C Release --no-tests=error -V for
+graphics-only retirement, failed completion, missing symbol and diagnostic
+capture failure tests. A throwing queue probe verifies a clean initialization retry.
+The queue delay and device loss in these tests use
+injected functions. The proxy test runs on a physical Vulkan device.

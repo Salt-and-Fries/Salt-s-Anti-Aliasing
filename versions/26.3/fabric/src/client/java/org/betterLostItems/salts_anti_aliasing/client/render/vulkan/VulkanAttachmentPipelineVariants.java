@@ -13,6 +13,7 @@ import java.util.*;
 public final class VulkanAttachmentPipelineVariants {
     private static final Map<RenderPipeline, Map<List<GpuFormat>, RenderPipeline>> CACHE = new WeakHashMap<>();
     private VulkanAttachmentPipelineVariants() {}
+    static void clearVariants() { CACHE.clear(); }
     public static CompiledRenderPipeline select(CompiledRenderPipeline compiled,
             List<RenderPassDescriptor.Attachment<Optional<Vector4fc>>> attachments) {
         if (!VulkanSceneDlssController.instance().linearColor()) return compiled;

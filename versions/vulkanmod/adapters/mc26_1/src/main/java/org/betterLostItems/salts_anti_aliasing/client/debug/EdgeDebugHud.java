@@ -47,7 +47,7 @@ public final class EdgeDebugHud {
         lines.add("Edge Debug");
         lines.add("Mode: " + stats.mode().displayName());
         if (stats.available()) {
-            lines.add("Quality: " + stats.qualityScore() + "/100 (" + stats.verdict() + ")");
+            lines.add(stats.edgeCoverage() == 0 ? "No edges detected" : "Edge smoothness: " + stats.qualityScore() + "/100");
             lines.add("Coverage: " + percent(stats.edgeCoverage()));
             lines.add("Harsh: " + percent(stats.harshEdgeRatio()));
             lines.add("Smooth: " + percent(stats.smoothTransitionRatio()));

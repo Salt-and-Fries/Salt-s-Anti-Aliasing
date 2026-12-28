@@ -9,7 +9,7 @@ struct PresentCaptureSlot {
     uint64_t frame_id{}, time_ns{};
     bool generated{};
     bool reset{};
-    std::string role;
+    const char* role = "";
 };
 std::mutex g_capture_mutex;
 std::vector<PresentCaptureSlot> g_capture_slots;
@@ -45,6 +45,20 @@ void capture_barrier(VkCommandBuffer command,VkImage image,VkImageLayout from,Vk
     capture_proc<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(command,
             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,0,nullptr,1,&barrier);
 }
+// Coherent memory removes the need for an explicit host cache invalidation.
+// The transfer still needs to make its device writes available to the host.
+void capture_to_buffer(VkCommandBuffer command, VkImage image, VkBuffer buffer, const VkBufferImageCopy& copy) {
+    capture_proc<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(command, image,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
+    VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = buffer;
+    barrier.size = VK_WHOLE_SIZE;
+    capture_proc<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(command,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
+}
 bool create_present_capture(PresentCaptureSlot& slot) {
     VkDeviceSize bytes=VkDeviceSize(slot.width)*slot.height*4;
     if(bytes==0 || bytes>64*1024*1024)return false;
@@ -75,6 +89,7 @@ bool create_present_capture(PresentCaptureSlot& slot) {
 }
 void capture_generation_inputs(ffxDispatchDescFrameGeneration* params) {
     if(g_capture_finished || g_capture_callback_count<180 || !g_capture_inputs.empty())return;
+    g_capture_inputs.reserve(2);
     FfxApiResource inputs[2]={params->presentColor,g_capture_hudless_input};
     for(int i=0;i<2;++i) {
         auto& input=inputs[i];if(!input.resource)continue;
@@ -88,8 +103,7 @@ void capture_generation_inputs(ffxDispatchDescFrameGeneration* params) {
                 VK_ACCESS_MEMORY_WRITE_BIT|VK_ACCESS_MEMORY_READ_BIT,VK_ACCESS_TRANSFER_READ_BIT);
         VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
         copy.imageExtent={slot.width,slot.height,1};
-        capture_proc<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(command,image,
-                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,slot.buffer,1,&copy);
+        capture_to_buffer(command, image, slot.buffer, copy);
         capture_barrier(command,image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,layout,
                 VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT);
         g_capture_inputs.push_back(slot);
@@ -98,6 +112,11 @@ void capture_generation_inputs(ffxDispatchDescFrameGeneration* params) {
 ffxReturnCode_t diagnostic_present_callback(ffxCallbackDescFrameGenerationPresent* params,void*) {
     if(!params || params->currentUI.resource)return FFX_API_RETURN_ERROR_PARAMETER;
     std::lock_guard<std::mutex> lock(g_capture_mutex);
+    if (!g_capture_finished && g_capture_slots.capacity() < 48) {
+        // No throwing allocation may follow recording a reference to a slot.
+        try { g_capture_slots.reserve(48); }
+        catch (...) { g_capture_finished = true; }
+    }
     VkCommandBuffer command=reinterpret_cast<VkCommandBuffer>(params->commandList);
     VkImage source=reinterpret_cast<VkImage>(params->currentBackBuffer.resource);
     VkImage destination=reinterpret_cast<VkImage>(params->outputSwapChainBuffer.resource);
@@ -118,13 +137,13 @@ ffxReturnCode_t diagnostic_present_callback(ffxCallbackDescFrameGenerationPresen
         PresentCaptureSlot slot{};slot.width=copy.extent.width;slot.height=copy.extent.height;
         slot.format=params->currentBackBuffer.description.format;slot.frame_id=params->frameID;
         slot.generated=params->isGeneratedFrame;
-        slot.reset=g_capture_dispatch_resets[params->frameID];
+        auto reset = g_capture_dispatch_resets.find(params->frameID);
+        slot.reset = reset != g_capture_dispatch_resets.end() && reset->second;
         slot.time_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
         if(create_present_capture(slot)) {
             VkBufferImageCopy readback{};readback.imageSubresource=copy.srcSubresource;readback.imageExtent=copy.extent;
-            capture_proc<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(command,source,
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,slot.buffer,1,&readback);
+            capture_to_buffer(command, source, slot.buffer, readback);
             g_capture_slots.push_back(slot);
         }
     }
@@ -134,35 +153,69 @@ ffxReturnCode_t diagnostic_present_callback(ffxCallbackDescFrameGenerationPresen
             VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_MEMORY_READ_BIT);
     return FFX_API_RETURN_OK;
 }
-// Caller waits for the SDK's presentation work and device completion before mapping.
-void flush_present_capture() {
-    if(!present_capture_enabled() || g_vk_device==VK_NULL_HANDLE)return;
-    if(g_capture_slots.empty() && g_capture_inputs.empty())return;
-    if(g_capture_finished && g_capture_slots.empty())return;
-    capture_proc<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(g_vk_device);
-    std::lock_guard<std::mutex> lock(g_capture_mutex);
-    std::filesystem::path directory=std::filesystem::u8path(std::getenv("SALTS_FSR_CAPTURE_DIR"));
-    std::filesystem::create_directories(directory);
-    std::ofstream metadata(directory/"present-frames.json");metadata<<"[\n";
-    g_capture_slots.insert(g_capture_slots.end(),g_capture_inputs.begin(),g_capture_inputs.end());
-    g_capture_inputs.clear();
-    for(size_t i=0;i<g_capture_slots.size();++i) {
-        auto& slot=g_capture_slots[i];void* pixels=nullptr;
-        if(capture_proc<PFN_vkMapMemory>("vkMapMemory")(g_vk_device,slot.memory,0,VK_WHOLE_SIZE,0,&pixels)==VK_SUCCESS) {
-            std::string filename=(slot.role.empty()?"present":slot.role)+"-"+std::to_string(i)+(slot.generated?"-generated.ppm":"-rendered.ppm");
-            std::ofstream image(directory/filename,std::ios::binary);image<<"P6\n"<<slot.width<<" "<<slot.height<<"\n255\n";
-            bool bgra=slot.format==FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM || slot.format==FFX_API_SURFACE_FORMAT_B8G8R8A8_SRGB;
-            auto data=static_cast<const uint8_t*>(pixels);
-            for(size_t pixel=0;pixel<size_t(slot.width)*slot.height;++pixel) {
-                char rgb[3]={char(data[pixel*4+(bgra?2:0)]),char(data[pixel*4+1]),char(data[pixel*4+(bgra?0:2)])};
-                image.write(rgb,3);
-            }
-            capture_proc<PFN_vkUnmapMemory>("vkUnmapMemory")(g_vk_device,slot.memory);
-            metadata<<(i?",\n":"")<<"{\"file\":\""<<filename<<"\",\"frameId\":"<<slot.frame_id
-                    <<",\"generated\":"<<(slot.generated?"true":"false")<<",\"format\":"<<slot.format<<",\"role\":\""<<slot.role<<"\",\"dispatchReset\":"<<(slot.reset?"true":"false")<<",\"callbackTimeNs\":"<<slot.time_ns<<"}";
-        }
-        capture_proc<PFN_vkDestroyBuffer>("vkDestroyBuffer")(g_vk_device,slot.buffer,nullptr);
-        capture_proc<PFN_vkFreeMemory>("vkFreeMemory")(g_vk_device,slot.memory,nullptr);
+// Called only after the bridge checked presentation and graphics completion.
+struct CaptureMapping {
+    VkDeviceMemory memory;
+    ~CaptureMapping() {
+        capture_proc<PFN_vkUnmapMemory>("vkUnmapMemory")(g_vk_device, memory);
     }
-    metadata<<"\n]\n";g_capture_slots.clear();g_capture_finished=true;
+};
+
+void save_capture(const std::filesystem::path& directory) {
+    std::filesystem::create_directories(directory);
+    std::ofstream metadata;
+    metadata.exceptions(std::ios::badbit | std::ios::failbit);
+    metadata.open(directory / "present-frames.json");
+    metadata << "[\n";
+    size_t emitted = 0;
+    for (const auto* slots : {&g_capture_slots, &g_capture_inputs}) {
+        for (const auto& slot : *slots) {
+            void* pixels = nullptr;
+            if (capture_proc<PFN_vkMapMemory>("vkMapMemory")(
+                    g_vk_device, slot.memory, 0, VK_WHOLE_SIZE, 0, &pixels) != VK_SUCCESS) continue;
+            CaptureMapping mapping{slot.memory};
+            std::string filename = std::string(*slot.role ? slot.role : "present") + "-" + std::to_string(emitted)
+                    + (slot.generated ? "-generated.ppm" : "-rendered.ppm");
+            std::ofstream image;
+            image.exceptions(std::ios::badbit | std::ios::failbit);
+            image.open(directory / filename, std::ios::binary);
+            image << "P6\n" << slot.width << " " << slot.height << "\n255\n";
+            bool bgra = slot.format == FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM ||
+                        slot.format == FFX_API_SURFACE_FORMAT_B8G8R8A8_SRGB;
+            auto data = static_cast<const uint8_t*>(pixels);
+            for (size_t pixel = 0; pixel < size_t(slot.width) * slot.height; ++pixel) {
+                char rgb[3]{char(data[pixel*4+(bgra?2:0)]), char(data[pixel*4+1]), char(data[pixel*4+(bgra?0:2)])};
+                image.write(rgb, 3);
+            }
+            image.close();
+            metadata << (emitted ? ",\n" : "") << "{\"file\":\"" << filename << "\",\"frameId\":" << slot.frame_id
+                     << ",\"generated\":" << (slot.generated ? "true" : "false") << ",\"format\":" << slot.format
+                     << ",\"role\":\"" << slot.role << "\",\"dispatchReset\":" << (slot.reset ? "true" : "false")
+                     << ",\"callbackTimeNs\":" << slot.time_ns << "}";
+            ++emitted;
+        }
+    }
+    metadata << "\n]\n";
+    metadata.close();
+}
+
+void flush_present_capture() {
+    if (g_vk_device == VK_NULL_HANDLE) return;
+    std::lock_guard<std::mutex> lock(g_capture_mutex);
+    if (g_capture_slots.empty() && g_capture_inputs.empty()) return;
+    try {
+        if (present_capture_enabled()) save_capture(std::filesystem::u8path(std::getenv("SALTS_FSR_CAPTURE_DIR")));
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "Salt's FSR capture failed: %s\n", error.what());
+    } catch (...) {
+        std::fputs("Salt's FSR capture failed\n", stderr);
+    }
+    for (auto* slots : {&g_capture_slots, &g_capture_inputs}) {
+        for (auto& slot : *slots) {
+            capture_proc<PFN_vkDestroyBuffer>("vkDestroyBuffer")(g_vk_device, slot.buffer, nullptr);
+            capture_proc<PFN_vkFreeMemory>("vkFreeMemory")(g_vk_device, slot.memory, nullptr);
+        }
+        slots->clear();
+    }
+    g_capture_finished = true;
 }

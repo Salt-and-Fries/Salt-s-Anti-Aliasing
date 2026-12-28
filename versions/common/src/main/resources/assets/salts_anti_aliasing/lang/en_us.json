@@ -149,7 +149,7 @@
   "options.salts_anti_aliasing.iris.aa_locked": "Disabled while Salt's Anti Aliasing is active. Turn off Salt's AA to restore this shader-pack setting.",
   "options.salts_anti_aliasing.tuning.entity_motion.tooltip": "Account for moving entities during temporal reprojection. Shared by temporal methods. Disable for comparison or troubleshooting.",
   "options.salts_anti_aliasing.tuning.reactive_strength": "Temporal color-change response",
-  "options.salts_anti_aliasing.tuning.reactive_strength.tooltip": "Strength of additional history rejection for unexplained color changes, animated textures and moving surfaces. Shared by DLSS and FSR.",
+  "options.salts_anti_aliasing.tuning.reactive_strength.tooltip": "Strength of additional history rejection for unexplained color changes, animated textures and moving surfaces. Applies to FSR2 and FSR3.",
   "options.salts_anti_aliasing.tuning.reactive_threshold": "Temporal change threshold",
   "options.salts_anti_aliasing.tuning.reactive_threshold.tooltip": "Lower values reject smaller color changes. Too low can interfere with subpixel accumulation.",
   "options.salts_anti_aliasing.tuning.reactive_maximum": "Maximum temporal reactivity",

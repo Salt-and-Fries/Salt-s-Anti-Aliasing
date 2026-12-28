@@ -66,27 +66,38 @@ public final class ModernMinecraftHooks {
         return org.betterLostItems.salts_anti_aliasing.client.render.vulkan.EntityMotionGeometry.capture(submit,consumer);
     }
 
+    public static boolean captureEligible() {
+        RenderRuntime runtime = SaltsAntiAliasingClient.runtimeOrNull();
+        return runtime != null && runtime.isTemporalRenderingActive();
+    }
+
+    public static void abortWorld() {
+        org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.cancel();
+        try {
+            org.betterLostItems.salts_anti_aliasing.client.render.vulkan.WorldOverrides.abort();
+        } finally {
+            RenderRuntime runtime = SaltsAntiAliasingClient.runtimeOrNull();
+            if (runtime != null) runtime.finishRenderFrame();
+        }
+    }
+
     public static void prepareTemporalJitter(GameRenderer gameRenderer) {
         RenderRuntime runtime = SaltsAntiAliasingClient.runtimeOrNull();
-        boolean temporalActive = runtime != null && runtime.isTemporalRenderingActive();
-        RenderTarget mainTarget = gameRenderer.mainRenderTarget();
-        if(runtime!=null) org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanTextureDetail.beginScene(
-                runtime.effectiveConfigSnapshot(),mainTarget.width,gameRenderer.gameRenderState().windowRenderState.width);
-        if (runtime != null) VulkanSceneTemporalController.instance().configureTuning(runtime.configSnapshot().tuning);
-        int jitterPhaseCount = VulkanSceneFsrController.instance().activeJitterPhaseCount();
-        if (runtime != null && runtime.activeMode() == AntiAliasingMode.DLSS_SUPER_RESOLUTION) {
-            jitterPhaseCount = VulkanSceneDlssController.instance().activeJitterPhaseCount();
-        }
-        if (runtime != null && runtime.activeMode() == AntiAliasingMode.XESS_SUPER_RESOLUTION)
-            jitterPhaseCount = VulkanSceneXessController.instance().activeJitterPhaseCount();
-        if (runtime != null && runtime.activeMode().usesSgsr2QualityControl()) jitterPhaseCount=VulkanSceneSgsrController.instance().activeJitterPhaseCount();
-        VulkanSceneTemporalController.instance().prepareFrameJitter(
-                temporalActive,
-                mainTarget.width,
-                mainTarget.height,
-                jitterPhaseCount,
-                runtime == null ? null : runtime.activeMode()
-        );
+        if (runtime == null) return;
+        var config = runtime.configForRenderFrame();
+        RenderTarget target = gameRenderer.mainRenderTarget();
+        org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanTextureDetail.beginScene(
+                config, target.width, gameRenderer.gameRenderState().windowRenderState.width);
+        boolean temporalActive = runtime.isTemporalRenderingActive();
+        var temporal = VulkanSceneTemporalController.instance();
+        if (temporalActive) temporal.configureTuning(config.tuning);
+        int phaseCount = switch (config.mode) {
+            case DLSS_SUPER_RESOLUTION -> VulkanSceneDlssController.instance().activeJitterPhaseCount();
+            case XESS_SUPER_RESOLUTION -> VulkanSceneXessController.instance().activeJitterPhaseCount();
+            case SGSR2_SUPER_RESOLUTION -> VulkanSceneSgsrController.instance().activeJitterPhaseCount();
+            default -> VulkanSceneFsrController.instance().activeJitterPhaseCount();
+        };
+        temporal.prepareFrameJitter(temporalActive, target.width, target.height, phaseCount, config.mode);
     }
 
     /**
@@ -96,8 +107,7 @@ public final class ModernMinecraftHooks {
             Matrix4f projectionMatrix,
             CameraRenderState cameraRenderState
     ) {
-        RenderRuntime runtime = SaltsAntiAliasingClient.runtimeOrNull();
-        boolean temporalActive = runtime != null && runtime.isTemporalRenderingActive();
+        boolean temporalActive = captureEligible();
         return VulkanSceneTemporalController.instance().configureProjection(
                 projectionMatrix,
                 cameraRenderState,
@@ -140,11 +150,19 @@ public final class ModernMinecraftHooks {
      */
     public static void recordRenderedFrame(GameRenderer gameRenderer, boolean renderLevel) {
         RenderRuntime runtime = SaltsAntiAliasingClient.runtimeOrNull();
-        if(runtime!=null) VulkanSceneFsrController.instance().prepareFrameGenerationPresentation();
-        if (runtime != null) runtime.maintainWithoutWorld(gameRenderer);
-        if (runtime != null && renderLevel) {
-            Minecraft minecraft = Minecraft.getInstance();
-            runtime.recordRenderedFrame(minecraft.getFrameTimeNs(), minecraft.getFps());
+        if (runtime == null) return;
+        boolean completed = false;
+        try {
+            VulkanSceneFsrController.instance().prepareFrameGenerationPresentation();
+            runtime.maintainWithoutWorld(gameRenderer);
+            if (renderLevel) {
+                Minecraft minecraft = Minecraft.getInstance();
+                runtime.recordRenderedFrame(minecraft.getFrameTimeNs(), minecraft.getFps());
+            }
+            completed = true;
+        } finally {
+            if (!completed) org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.cancel();
+            runtime.finishRenderFrame();
         }
     }
 

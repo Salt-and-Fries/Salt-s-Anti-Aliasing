@@ -42,12 +42,19 @@ public final class VulkanFrameResources implements AutoCloseable {
     }
 
     VulkanGraphicsPass.DrawResources next(VulkanGraphicsPass pass) {
-        int index = cursor++;
+        int index = cursor;
+        // Reuse matching slots when geometry or particle passes are omitted this frame.
         if (index == slots.size()) slots.add(new Slot(pass, pass.newDrawResources()));
         else if (slots.get(index).pass != pass) {
-            slots.get(index).resources.close();
-            slots.set(index, new Slot(pass, pass.newDrawResources()));
+            int match = index + 1;
+            while (match < slots.size() && slots.get(match).pass != pass) match++;
+            if (match < slots.size()) java.util.Collections.swap(slots, index, match);
+            else {
+                var next = new Slot(pass, pass.newDrawResources());
+                slots.set(index, next).resources.close();
+            }
         }
+        cursor++;
         return slots.get(index).resources;
     }
 

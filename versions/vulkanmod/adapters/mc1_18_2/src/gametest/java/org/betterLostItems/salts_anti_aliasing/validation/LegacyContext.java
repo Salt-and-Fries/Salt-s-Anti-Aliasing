@@ -19,6 +19,16 @@ public final class LegacyContext {
     private static long ticks;
     public static void tick() { synchronized (TICKS) { ticks++; TICKS.notifyAll(); } }
 
+    void prepareClient() {
+        runOnClient(mc -> {
+            mc.options.pauseOnLostFocus = false;
+            mc.getTutorial().setStep(net.minecraft.client.tutorial.TutorialSteps.NONE);
+            mc.options.renderDistance=8;
+            mc.options.enableVsync=false;
+            mc.options.framerateLimit=120;
+        });
+    }
+
     public void runOnClient(Consumer<Minecraft> action) {
         var client = Minecraft.getInstance();
         try { client.submit(() -> action.accept(client)).get(120, TimeUnit.SECONDS); }

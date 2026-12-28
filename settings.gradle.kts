@@ -1,6 +1,10 @@
 pluginManagement {
     repositories {
         maven { url = uri("https://maven.leclowndu93150.dev/releases") }
+        maven {
+            url = uri("https://nexus.gtnewhorizons.com/repository/public/")
+            content { includeGroup("com.gtnewhorizons") }
+        }
         gradlePluginPortal()
         mavenCentral()
         maven { url = uri("https://maven.fabricmc.net/") }
@@ -11,7 +15,7 @@ pluginManagement {
 
 plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "0.9.0"
-    id("dev.prism.settings") version "0.6.8"
+    id("dev.prism.settings") version "0.7.1"
 }
 
 rootProject.name = "Salts Anti Aliasing"
@@ -34,13 +38,7 @@ prism {
         version(minecraftVersion) { common(); fabric() }
     }
 
-    version("26.2") {
-        common()
-        fabric()
-    }
-
-    version("26.3") {
-        common()
-        fabric()
+    for (minecraftVersion in providers.gradleProperty("built_in_vulkan_targets").get().split(",")) {
+        version(minecraftVersion) { common(); fabric() }
     }
 }

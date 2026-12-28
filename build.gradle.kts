@@ -6,6 +6,8 @@ plugins {
 group = providers.gradleProperty("maven_group").get()
 version = providers.gradleProperty("mod_version").get()
 
+val builtInTargets = providers.gradleProperty("built_in_vulkan_targets").get().split(",")
+
 prism {
     metadata {
         modId = "salts_anti_aliasing"
@@ -116,49 +118,36 @@ prism {
       }
     }
 
-    version("26.3") {
-        javaVersion = 25
-        neoFormVersion = "26.3-1"
+    for (mc in builtInTargets) {
+        val suffix = if (mc == "26.4") "" else "_" + mc.replace('.', '_')
+        fun pin(key: String) = providers.gradleProperty(key + suffix).get()
+        val hasIris = mc != "26.2"
+        version(mc) {
+            javaVersion = 25
+            neoFormVersion = if (mc == "26.2") "26.2-2" else "$mc-1"
 
-        fabric {
-            loaderVersion = providers.gradleProperty("loader_version").get()
-            fabricApi(providers.gradleProperty("fabric_version").get())
-            dependencies {
-                compileOnly("com.terraformersmc:modmenu:${providers.gradleProperty("modmenu_version").get()}")
-                compileOnly("net.caffeinemc:sodium-fabric-api:${providers.gradleProperty("sodium_api_version").get()}")
-                compileOnly("maven.modrinth:iris:${providers.gradleProperty("iris_version").get()}")
-            }
-            rawLoom {
-                splitEnvironmentSourceSets()
-            }
-            rawProject {
-                // Keep the native packaging, tests, and development profiles with this target.
-                apply(mapOf("from" to rootProject.file("gradle/fabric.gradle")))
-            }
-        }
-    }
-
-    version("26.2") {
-        javaVersion = 25
-        neoFormVersion = "26.2-2"
-
-        fabric {
-            loaderVersion = providers.gradleProperty("loader_version").get()
-            fabricApi(providers.gradleProperty("fabric_version_26_2").get())
-            dependencies {
-                compileOnly("com.terraformersmc:modmenu:${providers.gradleProperty("modmenu_version_26_2").get()}")
-                compileOnly("net.caffeinemc:sodium-fabric-api:${providers.gradleProperty("sodium_api_version_26_2").get()}")
-            }
-            rawLoom {
-                splitEnvironmentSourceSets()
-            }
-            rawProject {
-                extensions.extraProperties["minecraft_version"] = "26.2"
-                extensions.extraProperties["sodium_api_version"] = providers.gradleProperty("sodium_api_version_26_2").get()
-                for (property in listOf("sodium_stable_runtime", "sodium_beta_runtime", "sodium_stable_sha256", "sodium_beta_sha256")) {
-                    extensions.extraProperties[property] = providers.gradleProperty("${property}_26_2").get()
+            fabric {
+                loaderVersion = providers.gradleProperty(if (mc == "26.4") "loader_version_26_4" else "loader_version").get()
+                fabricApi(pin("fabric_version"))
+                dependencies {
+                    compileOnly("com.terraformersmc:modmenu:" + pin("modmenu_version"))
+                    compileOnly("net.caffeinemc:sodium-fabric-api:" + pin("sodium_api_version"))
+                    if (hasIris) compileOnly("maven.modrinth:iris:" + pin("iris_version"))
                 }
-                apply(mapOf("from" to rootProject.file("gradle/fabric.gradle")))
+                rawLoom { splitEnvironmentSourceSets() }
+                rawProject {
+                    extensions.extraProperties["minecraft_version"] = mc
+                    for (key in listOf("fabric_version", "modmenu_version", "sodium_api_version",
+                            "sodium_stable_runtime", "sodium_stable_sha256")) {
+                        extensions.extraProperties[key] = pin(key)
+                    }
+                    if (hasIris) extensions.extraProperties["iris_version"] = pin("iris_version")
+                    if (mc != "26.4") {
+                        extensions.extraProperties["sodium_beta_runtime"] = pin("sodium_beta_runtime")
+                        extensions.extraProperties["sodium_beta_sha256"] = pin("sodium_beta_sha256")
+                    }
+                    apply(mapOf("from" to rootProject.file("gradle/fabric.gradle")))
+                }
             }
         }
     }
@@ -167,7 +156,21 @@ prism {
 val vulkanModTargets = (groovy.json.JsonSlurper().parse(
     file("versions/vulkanmod/compatibility/official-targets.json")) as List<*>)
     .map { (it as Map<*, *>)["minecraft"].toString() }
-val fabricTargets = vulkanModTargets + listOf("26.2", "26.3")
+val fabricTargets = vulkanModTargets + builtInTargets
+
+// The common boundary compiles the portable sources alone. They use the JDK and Gson's
+// SerializedName annotation. Avoid generating 26 decompiled game jars just for that annotation.
+// Fabric still compiles all adapters against each version's real game and loader libraries.
+for (mc in fabricTargets) {
+    project(":$mc:common") {
+        plugins.withId("java") {
+            if (fileTree("src/main/java").matching { include("**/*.java") }.isEmpty) {
+                val portable = configurations.detachedConfiguration(dependencies.create("com.google.code.gson:gson:2.10.1"))
+                tasks.named<JavaCompile>("compileJava") { classpath = portable }
+            }
+        }
+    }
+}
 
 // Collect only the main distributable task outputs. Sync removes stale release jars.
 val collectJars = tasks.register<Sync>("collectJars") {
@@ -192,10 +195,11 @@ val collectJars = tasks.register<Sync>("collectJars") {
 
 tasks.named("assemble") { dependsOn(collectJars) }
 tasks.named("check") {
-    dependsOn(":common:check", ":vulkanmod:check", ":26.2:common:check", ":26.2:fabric:check", ":26.3:common:check", ":26.3:fabric:check")
+    dependsOn(":common:check", ":vulkanmod:check")
+    for (mc in builtInTargets) dependsOn(":$mc:common:check", ":$mc:fabric:check")
     dependsOn(vulkanModTargets.map { ":$it:fabric:verifyPublicJar" })
 }
 
-// Short launch commands continue to select the primary 26.3 development target.
-tasks.register("runClient") { dependsOn(":26.3:fabric:runClient") }
-tasks.register("runDatagen") { dependsOn(":26.3:fabric:runDatagen") }
+val primaryTarget = providers.gradleProperty("minecraft_version").get()
+tasks.register("runClient") { dependsOn(":$primaryTarget:fabric:runClient") }
+tasks.register("runDatagen") { dependsOn(":$primaryTarget:fabric:runDatagen") }

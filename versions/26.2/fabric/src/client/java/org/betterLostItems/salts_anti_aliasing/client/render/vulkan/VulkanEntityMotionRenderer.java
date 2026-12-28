@@ -1,6 +1,7 @@
 package org.betterLostItems.salts_anti_aliasing.client.render.vulkan;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.IndexType;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.buffers.GpuBuffer;
@@ -24,9 +25,20 @@ import java.util.HashMap;
 final class VulkanEntityMotionRenderer {
     private static RenderPipeline pipeline;
     private static final Map<Boolean,RenderPipeline> PIPELINES=new HashMap<>();
-    private static GpuBuffer vertexBuffer, configBuffer;
-    private static ByteBuffer staging;
+    private static GpuBuffer configBuffer;
+    private static final MotionBuffer<ByteBuffer> STAGING = new MotionBuffer<>(MemoryUtil::memAlloc, MemoryUtil::memFree);
+    private static final MotionBuffer<GpuBuffer> VERTICES = new MotionBuffer<>(capacity ->
+            RenderSystem.getDevice().createBuffer(() -> "Salt's Entity Motion Geometry",
+                    GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, capacity), GpuBuffer::close);
+    private static GpuBuffer indexBuffer;
     private static int lastVertexCount;
+
+    static GpuBuffer quadIndices() {
+        if (indexBuffer == null)
+            indexBuffer = MotionQuads.upload(data -> RenderSystem.getDevice().createBuffer(
+                    () -> "Salt's Motion Quad Indices", GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST, data));
+        return indexBuffer;
+    }
 
     private VulkanEntityMotionRenderer() {}
 
@@ -35,35 +47,30 @@ final class VulkanEntityMotionRenderer {
     }
 
     static void release() {
-        if (vertexBuffer != null) {
-            vertexBuffer.close();
-            vertexBuffer = null;
-        }
-        if (configBuffer != null) {
-            configBuffer.close();
-            configBuffer = null;
-        }
-        if (staging != null) {
-            MemoryUtil.memFree(staging);
-            staging = null;
-        }
+        GpuBuffer indices = indexBuffer;
+        indexBuffer = null;
+        if (indices != null) indices.close();
+        VERTICES.close();
+        STAGING.close();
+        lastVertexCount = 0;
+        GpuBuffer old = configBuffer;
+        configBuffer = null;
+        if (old != null) old.close();
     }
 
     static void render(
             RenderTarget scene, RenderTarget motion, VulkanSceneTemporalController temporal) {
         lastVertexCount = 0;
         if (!temporal.tuning().entityMotion || temporal.resetHistoryThisFrame()) return;
-        int drawVertices = EntityMotionGeometry.forEachMatched((a, b, primitive) -> {});
+        int drawVertices = EntityMotionGeometry.uploadVertices();
         if (drawVertices == 0) return;
-        int bytes = drawVertices * 24;
-        if (staging == null || staging.capacity() < bytes) {
-            if (staging != null) MemoryUtil.memFree(staging);
-            staging = MemoryUtil.memAlloc(Integer.highestOneBit(bytes) * 2);
-        }
-        staging.clear();
+        boolean indexed = EntityMotionGeometry.indexed();
+        var indices = indexed ? quadIndices() : null;
+        int bytes = Math.multiplyExact(drawVertices, 24);
+        ByteBuffer staging = STAGING.ensure(bytes).clear();
         EntityMotionGeometry.forEachMatched(
                 (now, old, primitive) -> {
-                    int[] order = primitive == 4 ? new int[]{0, 1, 2, 2, 3, 0} : new int[]{0, 1, 2};
+                    int[] order = MotionQuads.order(primitive, indexed);
                     for (int q = 0; q < now.size(); q += primitive * 3)
                         for (int index : order) {
                             int p = q + index * 3;
@@ -77,15 +84,7 @@ final class VulkanEntityMotionRenderer {
                 });
         staging.flip();
         lastVertexCount = staging.remaining() / 24;
-        if (vertexBuffer == null || vertexBuffer.size() < staging.remaining()) {
-            if (vertexBuffer != null) vertexBuffer.close();
-            vertexBuffer =
-                    RenderSystem.getDevice()
-                            .createBuffer(
-                                    () -> "Salt's Entity Motion Geometry",
-                                    GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST,
-                                    staging.capacity());
-        }
+        GpuBuffer vertexBuffer = VERTICES.ensure(bytes);
         RenderSystem.getDevice()
                 .createCommandEncoder()
                 .writeToBuffer(vertexBuffer.slice(0, staging.remaining()), staging);
@@ -117,8 +116,7 @@ final class VulkanEntityMotionRenderer {
                                     new ColorTargetState(
                                             Optional.empty(),
                                             sgsr?GpuFormat.RGBA16_FLOAT:GpuFormat.RG16_FLOAT,
-                                            ColorTargetState.WRITE_RED
-                                                    | ColorTargetState.WRITE_GREEN))
+                                            sgsr ? ColorTargetState.WRITE_ALL : ColorTargetState.WRITE_RED | ColorTargetState.WRITE_GREEN))
                             .withCull(false)
                             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
                             .build();
@@ -160,7 +158,14 @@ final class VulkanEntityMotionRenderer {
                     scene.getDepthTextureView(),
                     RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
             pass.setVertexBuffer(0, vertexBuffer.slice());
-            pass.draw(lastVertexCount, 1, 0, 0);
+            if (indexed) {
+                pass.setIndexBuffer(indices, IndexType.SHORT);
+                for (int first = 0; first < lastVertexCount; first += MotionQuads.WINDOW) {
+                    pass.drawIndexed(MotionQuads.indices(lastVertexCount - first), 1, 0, first, 0);
+                }
+            } else {
+                pass.draw(lastVertexCount, 1, 0, 0);
+            }
         }
     }
 }

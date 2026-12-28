@@ -12,6 +12,12 @@ abstract class DrawerRenderingMixin {
     private void salts$recording(CallbackInfo ci) { LegacyRenderer.recording(!Drawer.skipRendering); }
     @Inject(method = "endRenderPass", at = @At("RETURN"))
     private void salts$ended(CallbackInfo ci) { LegacyRenderer.recording(false); }
+    // VulkanMod's own RenderTargetMixin forwards null for unbacked targets.
+    // Its Drawer would otherwise end the current pass and dereference null.
+    @Inject(method = "beginRendering", at = @At("HEAD"), cancellable = true)
+    private void salts$skipUnbacked(Framebuffer target, CallbackInfo ci) {
+        if (target == null) ci.cancel();
+    }
     @Inject(method = "endRendering", at = @At("HEAD"), cancellable = true)
     private void salts$resolve(CallbackInfo ci) {
         if (boundFramebuffer == null) { ci.cancel(); return; }

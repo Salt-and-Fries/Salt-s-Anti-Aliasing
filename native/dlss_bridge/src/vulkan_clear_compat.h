@@ -14,4 +14,5 @@ struct EvaluationScope {
 bool enable_layer(const std::wstring& directory);
 uint64_t barrier_count();
 uint64_t device_count();
+bool attached(void* device);
 }

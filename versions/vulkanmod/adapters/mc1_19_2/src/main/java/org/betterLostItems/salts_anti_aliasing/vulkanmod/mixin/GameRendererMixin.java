@@ -16,8 +16,21 @@ abstract class GameRendererMixin {
     @Shadow @Final private Minecraft minecraft;
     @Shadow public abstract float getDepthFar();
 
-    @Inject(method = "renderLevel", at = @At("HEAD"))
-    private void salts$beginWorld(CallbackInfo info) { SaltsVulkanModClient.beginWorld(); }
+    @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "renderLevel")
+    private void salts$viewScope(float tick, long deadline, com.mojang.blaze3d.vertex.PoseStack pose,
+            com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        SaltsVulkanModClient.enterView();
+        try { original.call(tick, deadline, pose); }
+        finally { SaltsVulkanModClient.exitView(); }
+    }
+
+    // Only the main render invocation may consume the acquired frame. Panorama faces call renderLevel directly.
+    @com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation(method = "render", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/client/renderer/GameRenderer;renderLevel(FJLcom/mojang/blaze3d/vertex/PoseStack;)V"))
+    private void salts$mainView(GameRenderer renderer, float tick, long deadline, com.mojang.blaze3d.vertex.PoseStack pose,
+            com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        SaltsVulkanModClient.renderMainWorld(() -> original.call(renderer, tick, deadline, pose));
+    }
 
     @Shadow public abstract void resetProjectionMatrix(Matrix4f projection);
 
@@ -40,16 +53,14 @@ abstract class GameRendererMixin {
                     camera.getXRot(), camera.getYRot(), 2f * (float) Math.atan(1f / Math.abs(nativeProjection.m11()))));
             resetProjectionMatrix(projection);
         }
-        try { original.call(renderer, pose, tick, deadline, outline, camera, gameRenderer, light, projection); }
-        finally { SaltsVulkanModClient.afterWorld(); }
+        original.call(renderer, pose, tick, deadline, outline, camera, gameRenderer, light, projection);
+        SaltsVulkanModClient.afterWorld();
     }
 
     @Inject(method = "renderItemInHand", at = @At("HEAD"))
     private void salts$beginHand(CallbackInfo info) { SaltsVulkanModClient.beginHand(); }
     @Inject(method = "renderItemInHand", at = @At("RETURN"))
     private void salts$resolveHand(CallbackInfo info) { SaltsVulkanModClient.endHand(); }
-    @Inject(method = "renderLevel", at = @At("RETURN"))
-    private void salts$finish(CallbackInfo info) { SaltsVulkanModClient.afterWorld(); SaltsVulkanModClient.endHand(); }
 
     @Unique private long salts$renderStart;
     @Inject(method = "render", at = @At("HEAD"))

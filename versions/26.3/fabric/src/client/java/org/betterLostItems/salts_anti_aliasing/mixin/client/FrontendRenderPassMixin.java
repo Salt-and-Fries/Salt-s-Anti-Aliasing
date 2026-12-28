@@ -5,7 +5,7 @@ import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.backend.api.GpuDeviceBackend;
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import com.mojang.renderpearl.frontend.FrontendRenderPass;
-import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanMsaaCompatibility;
+import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.PassSampleCount;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanMsaaPipelineVariants;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanMsaaState;
 import org.joml.Vector4fc;
@@ -20,7 +20,13 @@ import java.util.Optional;
 
 /** Selects compiled MSAA variants before RenderPearl validates and binds a pipeline. */
 @Mixin(FrontendRenderPass.class)
-public abstract class FrontendRenderPassMixin {
+public abstract class FrontendRenderPassMixin implements PassSampleCount {
+    @org.spongepowered.asm.mixin.Unique private int saltsAntiAliasing$samples = 1;
+
+    @Override public void saltsAntiAliasing$setSamples(int samples) {
+        saltsAntiAliasing$samples = samples;
+    }
+
     @Shadow @Final
     private GpuDeviceBackend device;
 
@@ -34,10 +40,8 @@ public abstract class FrontendRenderPassMixin {
         }
         pipeline=org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanAttachmentPipelineVariants.select(pipeline,colorAttachments);
         pipeline=org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanTextureDetail.select(pipeline);
-        int samples = VulkanMsaaCompatibility.commonAttachmentSampleCount(colorAttachments.stream()
-                .filter(attachment -> attachment != null && attachment.textureView() != null)
-                .mapToInt(attachment -> VulkanMsaaState.sampleCount(attachment.textureView()))
-                .toArray());
+        int samples = saltsAntiAliasing$samples;
+        if (samples <= 1) return pipeline;
         return VulkanMsaaPipelineVariants.compiledVariant(
                 pipeline, samples, VulkanMsaaState.currentSceneAlphaToCoverage()
         );

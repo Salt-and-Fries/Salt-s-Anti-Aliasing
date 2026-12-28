@@ -21,6 +21,9 @@ hs_err_pid*
 run
 runs/
 
+# LWJGL extracts platform libraries when shader tests start
+.lwjgl/
+
 # Runtime/test log output
 logs/
 
@@ -30,3 +33,19 @@ logs/
 
 # Generated mod builds (keep reports and validation evidence under output)
 /output/**/*.jar
+
+# Extracted Fabric modules and local captures do not belong in source discovery.
+/net/fabricmc/
+/META-INF/
+/fabric.mod.json
+/fabric-lifecycle-events-v1.*
+/LICENSE-fabric-lifecycle-events-v1
+/icon.png
+/output/**/*.class
+/output/**/*.java
+/output/**/*.args
+/output/**/*.py
+/.codex-attachments/
+
+# Python QA and generator bytecode
+__pycache__/

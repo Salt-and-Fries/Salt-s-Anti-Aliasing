@@ -1,6 +1,7 @@
 package org.betterLostItems.salts_anti_aliasing.vulkanmod;
 
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.fsr.FsrRuntime;
+import org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.VulkanSurfaceUsage;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.*;
 import java.nio.IntBuffer;
@@ -23,22 +24,23 @@ public final class SwapchainBridge {
     }
     public static int create(VkDevice device, VkSwapchainCreateInfoKHR info, VkAllocationCallbacks allocator, LongBuffer result) {
         var fsr = FsrRuntime.instance();
+        // Query before retiring even an SDK-owned chain. A stale surface can reject the query.
+        try (var stack = MemoryStack.stackPush()) {
+            var surface = VkSurfaceCapabilitiesKHR.calloc(stack);
+            int status = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device.getPhysicalDevice(), info.surface(), surface);
+            if (status != VK_SUCCESS) return status;
+            var usage = VulkanSurfaceUsage.negotiate(info.imageUsage(), surface.supportedUsageFlags());
+            info.imageUsage(usage.flags());
+            NativeVulkanSetup.frameGenerationSurface(usage.frameGeneration());
+        }
         long old = info.oldSwapchain();
-        if (old != 0 && (fsr.isFrameGenerationSwapchainRequested() || fsr.isFrameGenerationSwapchainOwned())) {
+        if (old != 0 && (fsr.isFrameGenerationSwapchainRequested() && fsr.isFrameGenerationReady() || fsr.isFrameGenerationSwapchainOwned())) {
             // Older VulkanMod releases create the replacement before destroying the old
             // swapchain. The SDK owns its replacement lifetime and requires a free window.
             // Re-creation already waits for all queues; consume the old handle once here.
             destroy(device, old, allocator);
             retired.merge(old, 1, Integer::sum);
             info.oldSwapchain(0);
-        }
-        try (var stack = MemoryStack.stackPush()) {
-            var surface = VkSurfaceCapabilitiesKHR.calloc(stack);
-            VulkanContextCheck.check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device.getPhysicalDevice(), info.surface(), surface));
-            int needed = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-            if ((surface.supportedUsageFlags() & needed) != needed)
-                throw new IllegalStateException("Surface cannot provide sampled and transferable world attachments");
-            info.imageUsage(info.imageUsage() | needed);
         }
         int status = FsrRuntime.instance().createFrameGenerationSwapchain(device, info, allocator, result);
         if (status == VK_SUCCESS) swapchains.put(result.get(result.position()), new Images(info.imageUsage(), new HashSet<>()));
@@ -65,8 +67,5 @@ public final class SwapchainBridge {
         FsrRuntime.instance().destroyFrameGenerationSwapchain(device, swapchain, allocator);
         var record = swapchains.remove(swapchain);
         if (record != null) for (long image : record.images()) usages.remove(image);
-    }
-    private static final class VulkanContextCheck {
-        static void check(int status) { if (status != VK_SUCCESS) throw new IllegalStateException("Surface capabilities query failed: " + status); }
     }
 }

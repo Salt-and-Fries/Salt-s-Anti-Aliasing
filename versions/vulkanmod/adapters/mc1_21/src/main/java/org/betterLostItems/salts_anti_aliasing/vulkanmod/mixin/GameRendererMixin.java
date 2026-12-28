@@ -16,8 +16,21 @@ abstract class GameRendererMixin {
     @Shadow @Final private Minecraft minecraft;
     @Shadow public abstract float getDepthFar();
 
-    @Inject(method = "renderLevel", at = @At("HEAD"))
-    private void salts$beginWorld(CallbackInfo info) { SaltsVulkanModClient.beginWorld(); }
+    @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "renderLevel")
+    private void salts$viewScope(DeltaTracker tracker,
+            com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        SaltsVulkanModClient.enterView();
+        try { original.call(tracker); }
+        finally { SaltsVulkanModClient.exitView(); }
+    }
+
+    // Only the main render invocation may consume the acquired frame. Panorama faces call renderLevel directly.
+    @com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation(method = "render", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/client/renderer/GameRenderer;renderLevel(Lnet/minecraft/client/DeltaTracker;)V"))
+    private void salts$mainView(GameRenderer renderer, DeltaTracker tracker,
+            com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        SaltsVulkanModClient.renderMainWorld(() -> original.call(renderer, tracker));
+    }
 
     @ModifyArg(method = "renderLevel", at = @At(value = "INVOKE", target =
             "Lnet/minecraft/client/renderer/GameRenderer;resetProjectionMatrix(Lorg/joml/Matrix4f;)V"), index = 0)
@@ -39,8 +52,6 @@ abstract class GameRendererMixin {
     private void salts$beginHand(CallbackInfo info) { SaltsVulkanModClient.beginHand(); }
     @Inject(method = "renderItemInHand", at = @At("RETURN"))
     private void salts$resolveHand(CallbackInfo info) { SaltsVulkanModClient.endHand(); }
-    @Inject(method = "renderLevel", at = @At("RETURN"))
-    private void salts$finish(CallbackInfo info) { SaltsVulkanModClient.afterWorld(); SaltsVulkanModClient.endHand(); }
 
     @Inject(method = "render", at = @At("TAIL"))
     private void salts$metrics(DeltaTracker tracker, boolean world, CallbackInfo info) {

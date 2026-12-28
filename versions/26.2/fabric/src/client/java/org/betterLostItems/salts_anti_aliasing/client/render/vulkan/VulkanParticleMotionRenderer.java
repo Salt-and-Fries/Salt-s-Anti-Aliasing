@@ -2,6 +2,7 @@ package org.betterLostItems.salts_anti_aliasing.client.render.vulkan;
 
 import com.mojang.blaze3d.platform.CompareOp;
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.IndexType;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.buffers.GpuBuffer;
@@ -10,7 +11,8 @@ import com.mojang.blaze3d.PrimitiveTopology;
 import com.mojang.blaze3d.shaders.*;
 import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.vertex.VertexFormat;
-import it.unimi.dsi.fastutil.floats.FloatArrayList;
+import org.lwjgl.system.MemoryUtil;
+import java.nio.ByteBuffer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 import org.lwjgl.system.MemoryStack;
@@ -21,8 +23,11 @@ import java.util.*;
 public final class VulkanParticleMotionRenderer {
     private static RenderPipeline pipeline;
     private static final Map<Boolean,RenderPipeline> PIPELINES=new HashMap<>();
-    private static GpuBuffer vertices, config;
-    private static java.nio.ByteBuffer staging;
+    private static GpuBuffer config;
+    private static final MotionBuffer<ByteBuffer> STAGING = new MotionBuffer<>(MemoryUtil::memAlloc, MemoryUtil::memFree);
+    private static final MotionBuffer<GpuBuffer> VERTICES = new MotionBuffer<>(capacity ->
+            RenderSystem.getDevice().createBuffer(() -> "Salt's Particle Motion Vertices",
+                    GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, capacity), GpuBuffer::close);
     private static int lastQuads;
 
     private VulkanParticleMotionRenderer() {}
@@ -32,21 +37,13 @@ public final class VulkanParticleMotionRenderer {
         lastQuads = 0;
         if (!temporal.tuning().entityMotion || temporal.resetHistoryThisFrame()
                 || motion.getDepthTextureView() == null) return;
-        var groups = new LinkedHashMap<Identifier, FloatArrayList>();
-        ParticleMotionGeometry.forEach((now, old) -> {
-            FloatArrayList data = groups.computeIfAbsent(now.layer().textureAtlasLocation(), k -> new FloatArrayList());
-            int[] order = {0, 1, 2, 2, 3, 0};
-            float[] u = {now.u1(), now.u1(), now.u0(), now.u0()};
-            float[] v = {now.v1(), now.v0(), now.v0(), now.v1()};
-            float threshold = now.layer().translucent() ? temporal.tuning().dlssParticleAlphaThreshold : .1f;
-            for (int i : order) {
-                for (int c = 0; c < 3; c++) data.add(now.positions()[i * 3 + c]);
-                for (int c = 0; c < 3; c++) data.add(old.positions()[i * 3 + c]);
-                data.add(u[i]); data.add(v[i]); data.add(now.alpha()); data.add(threshold);
-            }
-            lastQuads++;
-        });
-        if (groups.isEmpty()) return;
+        int bytes = ParticleMotionBatch.reserve();
+        if (bytes == 0) return;
+        var vertices = VERTICES.ensure(bytes);
+        var staging = STAGING.ensure(bytes).clear();
+        ParticleMotionBatch.pack(staging, temporal.tuning().dlssParticleAlphaThreshold);
+        lastQuads = bytes / ParticleMotionBatch.QUAD_BYTES;
+        var indices = VulkanEntityMotionRenderer.quadIndices();
         ensurePipeline(motion.getColorTexture().getFormat()==GpuFormat.RGBA16_FLOAT);
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         encoder.clearDepthTexture(motion.getDepthTexture(), 0.0);
@@ -63,21 +60,7 @@ public final class VulkanParticleMotionRenderer {
                     GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, data);
             else encoder.writeToBuffer(config.slice(), data);
         }
-        int totalFloats = groups.values().stream().mapToInt(FloatArrayList::size).sum();
-        int bytes = Math.multiplyExact(totalFloats, Float.BYTES);
-        if (vertices == null || vertices.size() < bytes) {
-            if (vertices != null) vertices.close();
-            vertices = RenderSystem.getDevice().createBuffer(() -> "Salt's Particle Motion Vertices",
-                    GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, Math.max(bytes, 4096));
-        }
-        // writeToBuffer copies these bytes into the encoder's upload storage before returning.
-        if (staging == null || staging.capacity() < bytes) {
-            if (staging != null) org.lwjgl.system.MemoryUtil.memFree(staging);
-            staging = org.lwjgl.system.MemoryUtil.memAlloc(Integer.highestOneBit(bytes) * 2);
-        }
-        staging.clear();
-        for (var values : groups.values()) for (int i = 0; i < values.size(); i++) staging.putFloat(values.getFloat(i));
-        staging.flip(); encoder.writeToBuffer(vertices.slice(0, bytes), staging);
+        encoder.writeToBuffer(vertices.slice(0, bytes), staging);
         try (var pass = encoder.createRenderPass(() -> "Salt's Particle Motion", motion.getColorTextureView(),
                 Optional.empty(), motion.getDepthTextureView(), OptionalDouble.empty())) {
             pass.setPipeline(pipeline);
@@ -85,12 +68,16 @@ public final class VulkanParticleMotionRenderer {
             pass.bindTexture("SceneDepthSampler", scene.getDepthTextureView(),
                     RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
             pass.setVertexBuffer(0, vertices.slice());
+            pass.setIndexBuffer(indices, IndexType.SHORT);
             int first = 0;
-            for (var group : groups.entrySet()) {
+            for (var group : ParticleMotionBatch.groups()) {
                 var atlas = Minecraft.getInstance().getTextureManager().getTexture(group.getKey());
                 pass.bindTexture("ParticleAtlas", atlas.getTextureView(), atlas.getSampler());
-                int count = group.getValue().size() / 10;
-                pass.draw(count, 1, first, 0); first += count;
+                int count = group.getValue().vertices;
+                for (int offset = 0; offset < count; offset += MotionQuads.WINDOW) {
+                    pass.drawIndexed(MotionQuads.indices(count - offset), 1, 0, first + offset, 0);
+                }
+                first += count;
             }
         }
     }
@@ -113,17 +100,19 @@ public final class VulkanParticleMotionRenderer {
                         .withSampler("SceneDepthSampler")
                         .withSampler("ParticleAtlas").build())
                 .withColorTargetState(new ColorTargetState(Optional.empty(), sgsr?GpuFormat.RGBA16_FLOAT:GpuFormat.RG16_FLOAT,
-                        ColorTargetState.WRITE_RED | ColorTargetState.WRITE_GREEN))
+                        sgsr ? ColorTargetState.WRITE_ALL : ColorTargetState.WRITE_RED | ColorTargetState.WRITE_GREEN))
                 .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN, true))
                 .withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
         PIPELINES.put(sgsr,pipeline);
     }
 
     static void release() {
-        if (vertices != null) vertices.close();
-        if (config != null) config.close();
-        if (staging != null) org.lwjgl.system.MemoryUtil.memFree(staging);
-        staging = null;
-        vertices = config = null; lastQuads = 0;
+        VERTICES.close();
+        STAGING.close();
+        ParticleMotionBatch.clear();
+        lastQuads = 0;
+        GpuBuffer old = config;
+        config = null;
+        if (old != null) old.close();
     }
 }

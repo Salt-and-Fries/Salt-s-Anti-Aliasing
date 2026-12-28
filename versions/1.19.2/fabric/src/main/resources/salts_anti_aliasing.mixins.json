@@ -45,6 +45,7 @@
     "FrameGenerationIdleMixin",
     "NativeImageSynchronizationMixin",
     "AreaUploadSynchronizationMixin",
+    "AreaRelocationMixin",
     "NativeTextureUploadSynchronizationMixin",
     "SwapchainAttachmentLoadMixin"
   ],

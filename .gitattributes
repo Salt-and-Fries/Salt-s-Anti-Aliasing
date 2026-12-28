@@ -10,3 +10,8 @@
 output/** -text -whitespace
 *.log -text -whitespace
 native/fsr_bridge/patches/*.patch -whitespace
+tools/sgsr/*.patch text eol=lf -whitespace
+
+# The runtime manifests verify the distributed notice bytes on every OS.
+native/redist/**/*.txt text eol=crlf
+native/redist/**/*.properties text eol=crlf

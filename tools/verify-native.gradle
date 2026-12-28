@@ -1,0 +1,204 @@
+import groovy.json.JsonSlurper
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.FileSystems
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+
+// Shared by all public targets. Artifact contents are compared with a separate
+// build record. Scanning whichever libraries remain in redist cannot define it.
+def inventory = rootProject.file('native/required-payload.json')
+def attestation = rootProject.file('native/build-attestation.json')
+def nativeSources = rootProject.fileTree('native') {
+    include 'required-payload.json', '*_bridge/**/CMakeLists.txt', '*_bridge/**/*.cpp',
+            '*_bridge/**/*.h', '*_bridge/**/*.hpp', '*_bridge/**/*.ps1', '*_bridge/**/*.patch'
+}
+def nativePrefix = 'assets/salts_anti_aliasing/native/'
+def digestText = { File file ->
+    byte[] normalized = file.getText('UTF-8').replace('\r\n', '\n').getBytes('UTF-8')
+    MessageDigest.getInstance('SHA-256').digest(normalized).encodeHex().toString()
+}
+def inputsForNative = project.files(nativeSources, attestation, rootProject.file('native/redist'))
+ext.nativeVerificationInputs = inputsForNative
+
+def checkedBuild = {
+    def spec = new JsonSlurper().parse(inventory)
+    def build = new JsonSlurper().parse(attestation)
+    if (spec.schema != 1 || build.schema != 1 || spec.architecture != 'windows-x86_64'
+            || !build.toolchain.msvc || build.toolchain.configuration != 'Release x64'
+            || build.sdk.fidelityFX != 'c6efa6bf7f2027b3ec94f28578bb5965eabb9e55'
+            || !['presentFaults', 'bridgeFaults', 'dlssClear'].every { build.tests[it] == 'passed' })
+        throw new GradleException('Incomplete native build attestation or missing safety gate')
+    def sources = nativeSources.files.collectEntries { source ->
+        [(rootProject.relativePath(source).replace('\\', '/')): digestText(source)]
+    }
+    if (sources != build.inputs) {
+        def changed = (sources.keySet() + build.inputs.keySet()).findAll { sources[it] != build.inputs[it] }
+        throw new GradleException("Native sources changed since attestation. Rebuild and run tools/attest_native.py. Changed inputs $changed")
+    }
+    def required = (spec.libraries.keySet() + spec.resources).collect { 'native/redist/' + it } as Set
+    if (required != build.outputs.keySet() || spec.libraries.size() != 5 ||
+            !spec.libraries.values().every { it.abi && it.exports })
+        throw new GradleException('Incomplete native inventory or build outputs')
+    required.each { path ->
+        if (!rootProject.file(path).isFile()) throw new GradleException("Missing native input $path")
+    }
+    return [spec: spec, build: build]
+}
+def pinnedLibraries = { data ->
+    data.spec.libraries.keySet().collectEntries { path -> [(path): data.build.outputs['native/redist/' + path]] }
+}
+ext.attestedNativeLibraries = { pinnedLibraries(checkedBuild()) }
+
+def checkPe = { byte[] header, String path ->
+    def data = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+    int pe = header.length >= 64 ? data.getInt(60) : -1
+    if (pe < 64 || pe > header.length - 26 || data.getShort(0) != 0x5a4d ||
+            data.getInt(pe) != 0x4550 || (data.getShort(pe + 4) & 0xffff) != 0x8664 ||
+            (data.getShort(pe + 22) & 0x2000) == 0 || data.getShort(pe + 24) != 0x20b)
+        throw new GradleException("Expected a Windows x64 DLL at $path")
+}
+
+// Inspect the *packaged* class files without linking Minecraft or loading a DLL.
+// The native rebuild independently verifies that these names are present in the PE exports.
+def checkJni = { ZipFile zip, spec ->
+    def bindings = spec.libraries.values().findAll { it.jni }
+    if (bindings*.jni.sort() != ['dlss.DlssNativeBridge', 'fsr.FsrNativeBridge', 'xess.XessNativeBridge'])
+        throw new GradleException('Missing or duplicate JNI binding')
+    bindings.each { library ->
+        def path = 'org/betterLostItems/salts_anti_aliasing/client/render/vulkan/' +
+                library.jni.replace('.', '/') + '.class'
+        def entry = zip.getEntry(path)
+        if (!entry) throw new GradleException("Missing native binding class $path")
+        def model = zip.getInputStream(entry).withCloseable { stream ->
+            java.lang.classfile.ClassFile.of().parse(stream.readAllBytes())
+        }
+        def methods = model.methods().findAll { it.flags().has(java.lang.reflect.AccessFlag.NATIVE) }
+                .collect { it.methodName().stringValue() }
+        if (methods.isEmpty() || methods.size() != methods.toSet().size()
+                || methods.sort() != library.exports.toSorted())
+            throw new GradleException("JNI inventory mismatch for $path. Packaged methods $methods, expected $library.exports")
+    }
+}
+
+def verifyNative = { ZipFile zip ->
+    def data = checkedBuild()
+    checkJni(zip, data.spec)
+    def libraries = pinnedLibraries(data)
+    def dlls = zip.entries().findAll { it.name.toLowerCase(Locale.ROOT).endsWith('.dll') }.collect { it.name }
+    def expected = libraries.keySet().collect { nativePrefix + it }
+    if (dlls.sort() != expected.sort()) throw new GradleException("Unexpected native library inventory in $zip.name")
+    def xess = new Properties()
+    def xessManifest = zip.getEntry(nativePrefix + 'xess/windows-x86_64/bundle.properties')
+    if (!xessManifest) throw new GradleException('Missing XeSS manifest')
+    zip.getInputStream(xessManifest).withCloseable { xess.load(it) }
+    data.build.outputs.each { path, hash ->
+        String resource = path.substring('native/redist/'.length())
+        def entry = zip.getEntry(nativePrefix + resource)
+        if (!entry) throw new GradleException("Missing native resource $resource")
+        def digest = MessageDigest.getInstance('SHA-256')
+        zip.getInputStream(entry).withCloseable { stream ->
+            if (libraries.containsKey(resource)) {
+                byte[] header = stream.readNBytes(4096)
+                checkPe(header, resource)
+                digest.update(header)
+            }
+            byte[] buffer = new byte[65536]
+            int count
+            while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+        }
+        if (hash != digest.digest().encodeHex().toString())
+            throw new GradleException("Native attestation checksum mismatch for $resource")
+        if (resource.startsWith('xess/') && !resource.endsWith('bundle.properties')
+                && hash != xess.getProperty(resource.tokenize('/').last() + '.sha256'))
+            throw new GradleException("XeSS bundle checksum mismatch for $resource")
+    }
+    return libraries
+}
+ext.verifyNativePayload = verifyNative
+
+def verifyPlugins = { ZipFile zip ->
+    def json = { name ->
+        def entry = zip.getEntry(name)
+        if (!entry) throw new GradleException("Missing metadata $name")
+        zip.getInputStream(entry).withCloseable { new JsonSlurper().parse(it) }
+    }
+    def metadata = json('fabric.mod.json')
+    def plugins = metadata.mixins.collect { json(it instanceof String ? it : it.config) }.findAll { it.plugin }
+    boolean foundIris = false
+    plugins.each { config ->
+        if (!zip.getEntry(config.plugin.replace('.', '/') + '.class'))
+            throw new GradleException("Missing mixin plugin $config.plugin")
+        if (!config.plugin.endsWith('.IrisMixinPlugin')) return
+        foundIris = true
+        // Load only the packaged plugin and its compile-time interfaces. No
+        // development classes are allowed to mask a missing class in the jar.
+        def runtime = project.sourceSets.client.compileClasspath.files.findAll {
+            it.name.endsWith('.jar') && (it.name.contains('mixin') || it.name.startsWith('asm'))
+        }
+        URL[] urls = ([new File(zip.name)] + runtime).collect { it.toURI().toURL() }
+        new URLClassLoader(urls, ClassLoader.getPlatformClassLoader()).withCloseable { loader ->
+            def select = loader.loadClass(config.plugin).getMethod('mixinsFor', Boolean.TYPE)
+            List supported = select.invoke(null, true)
+            List absent = select.invoke(null, false)
+            if (!absent.empty || supported.empty || supported.size() != supported.toSet().size())
+                throw new GradleException('Invalid optional Iris mixin selection')
+            supported.each { name ->
+                if (!zip.getEntry((config.package + '.' + name).replace('.', '/') + '.class'))
+                    throw new GradleException("Missing dynamic Iris mixin $name")
+            }
+        }
+    }
+    if (project.minecraft_version in ['26.3', '26.4'] && !foundIris)
+        throw new GradleException('Missing Iris mixin plugin registration')
+}
+ext.verifyOptionalPlugins = verifyPlugins
+
+if (project.minecraft_version in ['26.3', '26.4']) {
+    def regression = tasks.register('verifyArtifactFailures') {
+        dependsOn 'verifyPublicJar'
+        doLast {
+            def original = tasks.named('jar').get().archiveFile.get().asFile.toPath()
+            def incomplete = new JsonSlurper().parse(inventory)
+            incomplete.libraries.values().find { it.jni }.exports.remove(0)
+            new ZipFile(original.toFile()).withCloseable { zip ->
+                try {
+                    checkJni(zip, incomplete)
+                } catch (GradleException rejected) {
+                    if (rejected.message.contains('JNI inventory mismatch')) return
+                    throw rejected
+                }
+                throw new GradleException('Accepted incomplete JNI export inventory')
+            }
+            def checkFailure = { String entry, String reason, Closure verifier, Closure mutate ->
+                def copy = Files.createTempFile(temporaryDir.toPath(), 'damaged-', '.jar')
+                try {
+                    Files.copy(original, copy, StandardCopyOption.REPLACE_EXISTING)
+                    FileSystems.newFileSystem(copy, [:]).withCloseable { fs -> mutate(fs.getPath(entry)) }
+                    try {
+                        new ZipFile(copy.toFile()).withCloseable { verifier(it) }
+                    } catch (GradleException rejected) {
+                        if (rejected.message.contains(reason)) return
+                        throw rejected
+                    }
+                    throw new GradleException("Damaged public jar was accepted after altering $entry")
+                } finally {
+                    Files.deleteIfExists(copy)
+                }
+            }
+            checkFailure(nativePrefix + 'windows-x86_64/amd_fidelityfx_vk.dll',
+                    'Unexpected native library inventory', verifyNative) { Files.delete(it) }
+            checkFailure(nativePrefix + 'windows-x86_64/salts_fsr_bridge.dll',
+                    'Native attestation checksum mismatch', verifyNative) { path ->
+                byte[] stale = Files.readAllBytes(path)
+                stale[stale.length - 1] = (byte)(stale[stale.length - 1] ^ 1)
+                Files.write(path, stale)
+            }
+            checkFailure('org/betterLostItems/salts_anti_aliasing/mixin/client/iris/IrisMixin.class',
+                    'Missing dynamic Iris mixin IrisMixin', verifyPlugins) { Files.delete(it) }
+        }
+    }
+    tasks.named('check') { dependsOn regression }
+}

@@ -22,8 +22,8 @@ abstract class MultisamplePipelineMixin {
         if (!(pass instanceof MultisampleWorld.Pass msaa)) return operation.call(device, cache, infos, allocator, result);
         try (var stack = org.lwjgl.system.MemoryStack.stackPush()) {
             var rendering = org.lwjgl.vulkan.VkPipelineRenderingCreateInfo.calloc(stack).sType$Default()
-                    .pNext(infos.pNext()).pColorAttachmentFormats(stack.ints(msaa.world.colorFormat()))
-                    .depthAttachmentFormat(msaa.world.depthFormat())
+                    .pNext(infos.pNext()).pColorAttachmentFormats(stack.ints(msaa.colorFormat))
+                    .depthAttachmentFormat(msaa.depthFormat)
                     .stencilAttachmentFormat(0);
             infos.renderPass(0).pNext(rendering.address());
             return operation.call(device, cache, infos, allocator, result);
@@ -40,6 +40,6 @@ abstract class MultisamplePipelineMixin {
         boolean cutout = name.contains("cutout") || name.contains("terrain");
         info.alphaToCoverageEnable(pass.alphaToCoverage && cutout && !PipelineState.BlendState.enable(access.salts$blendState()));
         info.sampleShadingEnable(pass.hand).minSampleShading(pass.hand ? 1f : 0f);
-        return operation.call(info, pass.world.samples());
+        return operation.call(info, pass.samples);
     }
 }

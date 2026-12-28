@@ -1,25 +1,167 @@
-// A requested Khronos validation run must also complete native resource teardown cleanly.
-def verifyValidationLog = { configuredLog ->
-    if (!configuredLog) return
-    def log = new File(configuredLog)
-    if (!log.isFile()) throw new GradleException("Vulkan validation did not produce its requested log: ${log}")
-    def errors = log.getText('UTF-8').split('Validation Error:').toList().drop(1)
-    if (!errors.isEmpty())
-        throw new GradleException("Vulkan validation failed (${errors.size()} errors). See ${log.absolutePath}\n${errors.first().take(1800)}")
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+
+/** Shared assertions for Loom development and packaged production clients. */
+class SaltsValidationEvidence {
+    static final Set<String> MODES = ['OFF','MSAA','FXAA','SMAA','SSAA','TAA','NIS_UPSCALE','FSR1_UPSCALE',
+            'SGSR1_UPSCALE','SGSR2_SUPER_RESOLUTION','DLSS_SUPER_RESOLUTION','XESS_SUPER_RESOLUTION',
+            'FSR2_SUPER_RESOLUTION','FSR3_SUPER_RESOLUTION','FSR3_SUPER_RESOLUTION_FRAME_GENERATION'] as Set
+
+    static Set<String> modes(String raw) {
+        if (raw == null) return MODES
+        def requested = raw.split(',', -1).collect { it.trim() }
+        if (!MODES.containsAll(requested) || requested.toSet().size() != requested.size())
+            throw new GradleException("Unknown, blank or duplicate validation modes: $raw")
+        return requested as Set
+    }
+
+    static void result(def report, String id, Set<String> expected) {
+        if (report.status != 'PASS' || report.runId != id || report.deviceValidated != true)
+            throw new GradleException("Stale or unsuccessful validation report: $report")
+        if (!(report.completed instanceof List) || !(report.skipped instanceof List))
+            throw new GradleException("Missing case list in validation report: $report")
+        if (report.completed.any { !(it.generation instanceof Number) || it.generation <= 0 } ||
+                report.skipped.any { !it.reason?.trim() })
+            throw new GradleException("Invalid generation or unexplained skip: $report")
+        if (report.completed.collect { it.generation }.toSet().size() != report.completed.size())
+            throw new GradleException("Reused frame generation in validation report: $report")
+        def names = report.completed.collect { it.mode } + report.skipped.collect { it.mode }
+        if (names.size() != expected.size() || names.toSet() != expected || report.completed.isEmpty())
+            throw new GradleException("Expected $expected, got $names")
+    }
+
+    static void layer(String text) {
+        if (!(text =~ /(?i)(CURRENT-VALIDATION-ENABLED|khronos-validation-createinstance-status-message|Khronos Validation Layer Active)/))
+            throw new GradleException('Vulkan layer did not report activation')
+        if (!(text =~ /(?im)(^\s*- Synchronization\s*$|VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT|(?:sync_validation|validate_sync)[\s=:]+(true|1)\b)/))
+            throw new GradleException('Khronos synchronization validation was not enabled')
+        def errors = text.readLines().findAll {
+            it =~ /(?i)(Validation Error:|VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT|\bSYNC-HAZARD-|\berror\s*[\[:]|"severity"\s*:\s*"error")/
+        }
+        if (!errors.isEmpty()) throw new GradleException("Vulkan validation errors: " + errors.take(3))
+    }
 }
+
+def testEvidence = tasks.register('testValidationEvidence') {
+    group = 'verification'
+    doLast {
+        def verify = SaltsValidationEvidence
+        def reject = { Closure assertion ->
+            try { assertion() }
+            catch (GradleException expected) { return }
+            throw new GradleException('The validation gate accepted invalid evidence')
+        }
+        def off = verify.modes('OFF')
+        def good = [runId: 'new', status: 'PASS', deviceValidated: true, completed: [[mode:'OFF',generation:1]], skipped: []]
+        verify.result(good, 'new', off)
+        reject { verify.modes('FXAAA') }
+        reject { verify.modes('OFF,') }
+        reject { verify.result(good, 'stale', off) }
+        reject { verify.result(good + [deviceValidated: false], 'new', off) }
+        reject { verify.result(good, 'new', verify.modes('OFF,TAA')) }
+        reject { verify.result(good + [completed: good.completed + [[mode:'TAA', generation:1]]], 'new', verify.modes('OFF,TAA')) }
+        reject { verify.result(good + [skipped: [[mode:'TAA',reason:'']]], 'new', verify.modes('OFF,TAA')) }
+        reject { verify.layer('') }
+        reject { verify.layer('Khronos Validation Layer Active') }
+        reject { verify.layer('Khronos Validation Layer Active\nsync_validation=false') }
+        reject { verify.layer('Khronos Validation Layer Active\nvalidate_sync=1\n{"severity":"error"}') }
+        reject { verify.layer('Khronos Validation Layer Active\nvalidate_sync=true\nSYNC-HAZARD-WRITE-AFTER-READ') }
+        verify.layer('Khronos Validation Layer Active\nvalidate_sync=true')
+        verify.layer('Validation Information: [ CURRENT-VALIDATION-ENABLED ]\n  - Core Checks\n  - Synchronization\n  - Object lifetime')
+    }
+}
+tasks.named('check') { dependsOn testEvidence }
+
 for (taskName in ['runClientGameTest', 'runPackagedClientValidation']) {
     tasks.named(taskName).configure { validationTask ->
+        dependsOn testEvidence
         def directory = project.findProperty('vulkanValidationLogDirectory')
-        def configuredLog = directory
-                ? new File(rootProject.file(directory), "${project.minecraft_version}-${validationTask.name}.txt").absolutePath
-                : System.getenv('VK_KHRONOS_VALIDATION_LOG_FILENAME')
-        if (directory && validationTask instanceof JavaExec)
-            validationTask.environment 'VK_KHRONOS_VALIDATION_LOG_FILENAME', configuredLog
-        if (directory) doFirst {
-            def log = new File(configuredLog)
-            log.parentFile.mkdirs()
-            if (log.exists() && !log.delete()) throw new GradleException("Cannot clear previous validation log: ${log}")
+        def filename = System.getenv('VK_KHRONOS_VALIDATION_LOG_FILENAME')
+        // An inherited log is commonly shared by all children of the build.
+        // Give this client its own file and leave the parent process's log untouched.
+        def inherited = filename ? rootProject.file(filename) : null
+        def configuredLog = directory ? new File(rootProject.file(directory), project.minecraft_version + '-' + validationTask.name + '.txt')
+                : inherited ? new File(inherited.parentFile, inherited.name + '-' + UUID.randomUUID() + '.txt') : null
+        // Modern parity tests always run all modes, regardless of the VulkanMod filters.
+        String modes = null
+        if (project.hasProperty('vulkanmod_adapter')) {
+            def property = project.findProperty('vulkanValidationModes.' + project.minecraft_version)
+            modes = property != null ? property.toString() : System.getenv('SALTS_VULKANMOD_TEST_MODES')
         }
-        doLast { verifyValidationLog(configuredLog) }
+        def variables = [:]
+        if (modes != null) variables.SALTS_VULKANMOD_TEST_MODES = modes
+        def missing = project.findProperty('vulkanValidationClassicMissing.' + project.minecraft_version)
+        if (missing != null) {
+            if (!(project.findProperty('vulkanmod_adapter') in ['mc1_18_2', 'mc1_19_3'])
+                    || !(missing in ['SAMPLED', 'TRANSFER_SRC', 'TRANSFER_DST']))
+                throw new GradleException('Classic usage masks require 1.18.2 or 1.19.3 and SAMPLED, TRANSFER_SRC or TRANSFER_DST')
+        }
+        // Never inherit an unreported capability mask from the parent environment.
+        variables.SALTS_TEST_CLASSIC_MISSING = missing ?: ''
+        if (configuredLog != null) {
+            variables.VK_KHRONOS_VALIDATION_LOG_FILENAME = configuredLog.absolutePath
+            variables.VK_KHRONOS_VALIDATION_REPORT_FLAGS = 'info,warn,error,perf'
+            variables.VK_KHRONOS_VALIDATION_DEBUG_ACTION = 'VK_DBG_LAYER_ACTION_LOG_MSG'
+            variables.VK_LAYER_VALIDATE_SYNC = '1'
+            variables.VK_KHRONOS_VALIDATION_VALIDATE_SYNC = '1'
+        }
+        def resultFile = {
+            File dir = validationTask instanceof JavaExec ? validationTask.workingDir : validationTask.runDir.get().asFile
+            new File(dir, 'salts-validation-result.json')
+        }
+        def packaged = validationTask.name == 'runPackagedClientValidation'
+        def artifactDigest = {
+            def jar = project.tasks.named(project.minecraft_version.startsWith('26.') ? 'jar' : 'remapJar')
+                    .get().archiveFile.get().asFile
+            def digest = java.security.MessageDigest.getInstance('SHA-512')
+            jar.withInputStream { stream ->
+                def block = new byte[65536]
+                for (int count = stream.read(block); count != -1; count = stream.read(block)) digest.update(block, 0, count)
+            }
+            digest.digest().encodeHex().toString()
+        }
+        String launchHash
+        def receipt = { new File(resultFile().parentFile, 'salts-validation-receipt.json') }
+        doFirst {
+            SaltsValidationEvidence.modes(modes)
+            Files.deleteIfExists(receipt().toPath())
+            if (packaged) launchHash = artifactDigest()
+            variables.SALTS_VULKANMOD_RUN_ID = UUID.randomUUID().toString()
+            if (validationTask instanceof JavaExec) validationTask.environment(variables)
+            else validationTask.extensions.extraProperties.set('saltsValidationEnvironment', variables)
+            Files.deleteIfExists(resultFile().toPath())
+            if (project.hasProperty('vulkanmod_adapter')) {
+                // Smoke tests must see this launch's flush, even when reusing a validation profile.
+                Files.deleteIfExists(new File(resultFile().parentFile, 'logs/salts_anti_aliasing_metrics_latest.json').toPath())
+            }
+            if (configuredLog != null) {
+                Files.createDirectories(configuredLog.parentFile.toPath())
+                Files.deleteIfExists(configuredLog.toPath())
+            }
+        }
+        // This runs after the process has exited, including native resource teardown.
+        doLast {
+            def marker = resultFile()
+            if (!marker.isFile()) throw new GradleException("Validation client exited without a result: $marker")
+            SaltsValidationEvidence.result(new JsonSlurper().parse(marker), variables.SALTS_VULKANMOD_RUN_ID, SaltsValidationEvidence.modes(modes))
+            if (configuredLog != null) {
+                if (!configuredLog.isFile()) throw new GradleException("Missing Vulkan validation log: $configuredLog")
+                SaltsValidationEvidence.layer(configuredLog.getText('UTF-8'))
+            }
+            if (packaged) {
+                if (artifactDigest() != launchHash) throw new GradleException('Public jar changed during validation')
+                def proof = [minecraft: project.minecraft_version, publicJarSha512: launchHash,
+                             synchronizationValidated: configuredLog != null,
+                             runId: variables.SALTS_VULKANMOD_RUN_ID, requested: SaltsValidationEvidence.modes(modes),
+                             result: new JsonSlurper().parse(marker)]
+                if (configuredLog != null) {
+                    proof.validationLog = configuredLog.name
+                    proof.validationLogSha256 = java.security.MessageDigest.getInstance('SHA-256')
+                            .digest(configuredLog.bytes).encodeHex().toString()
+                }
+                if (missing != null) proof.classicMissingUsage = missing
+                receipt().setText(groovy.json.JsonOutput.toJson(proof), 'UTF-8')
+            }
+        }
     }
 }

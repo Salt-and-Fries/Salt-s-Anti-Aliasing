@@ -13,6 +13,9 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 repositories { mavenCentral() }
+val lwjglClassifier = if (System.getProperty("os.name").startsWith("Linux")) {
+    if (System.getProperty("os.arch") == "aarch64") "natives-linux-arm64" else "natives-linux"
+} else "natives-windows"
 val testLwjgl = providers.gradleProperty("vulkanmodTestLwjgl").getOrElse("3.3.1")
 
 dependencies {
@@ -28,9 +31,9 @@ dependencies {
     testImplementation("org.lwjgl:lwjgl-vulkan:$testLwjgl")
     testImplementation("org.lwjgl:lwjgl-vma:$testLwjgl")
     testImplementation("org.lwjgl:lwjgl-shaderc:$testLwjgl")
-    testRuntimeOnly("org.lwjgl:lwjgl:$testLwjgl:natives-windows")
-    testRuntimeOnly("org.lwjgl:lwjgl-shaderc:$testLwjgl:natives-windows")
-    testRuntimeOnly("org.lwjgl:lwjgl-vma:$testLwjgl:natives-windows")
+    testRuntimeOnly("org.lwjgl:lwjgl:$testLwjgl:$lwjglClassifier")
+    testRuntimeOnly("org.lwjgl:lwjgl-shaderc:$testLwjgl:$lwjglClassifier")
+    testRuntimeOnly("org.lwjgl:lwjgl-vma:$testLwjgl:$lwjglClassifier")
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.4")
 }
@@ -40,10 +43,14 @@ dependencies {
 sourceSets.main {
     resources.srcDir("../26.2/common/src/main/resources")
 }
+sourceSets.test {
+    java.srcDir("adapters/shared_transfer/src/main/java")
+}
 tasks.test {
     useJUnitPlatform()
     // New GPU drivers enumerate more extensions than LWJGL 3.3.1's 64 KiB default can hold.
     systemProperty("org.lwjgl.system.stackSize", "512")
     jvmArgs("-Xss4m", "--enable-native-access=ALL-UNNAMED")
+    systemProperty("salts.gpuIndex", providers.gradleProperty("gpuIndex").getOrElse("0"))
     systemProperty("salts.gpuValidation", providers.gradleProperty("gpuValidation").getOrElse("false"))
 }

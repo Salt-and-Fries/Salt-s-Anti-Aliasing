@@ -10,7 +10,18 @@
 static HMODULE library;
 static xess_context_handle_t context;
 static VkDevice device;
-static PFN_vkDeviceWaitIdle wait_idle;
+static VkQueue graphics_queue;
+static PFN_vkQueueWaitIdle wait_idle;
+
+// Every XeSS dispatch is recorded on the graphics queue. Never touch the
+// asynchronous present queue from the XeSS destructor.
+struct DrainFailure : std::runtime_error { using std::runtime_error::runtime_error; };
+static void await_graphics() {
+    if (!graphics_queue || !wait_idle) throw DrainFailure("XeSS graphics queue unavailable");
+    auto status = wait_idle(graphics_queue);
+    if (status != VK_SUCCESS)
+        throw DrainFailure(status == VK_ERROR_DEVICE_LOST ? "XeSS Vulkan device lost" : "XeSS graphics drain failed");
+}
 static uint32_t output_width, output_height, quality;
 static constexpr uint32_t init_flags = XESS_INIT_FLAG_LDR_INPUT_COLOR | XESS_INIT_FLAG_INVERTED_DEPTH;
 
@@ -34,7 +45,10 @@ static void check(xess_result_t r) {
     throw std::runtime_error(std::string("XeSS ")+reason+" ("+std::to_string(r)+")");
 }
 static void fail(JNIEnv* env, const std::exception& error) {
-    env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), error.what());
+    const char* type = dynamic_cast<const DrainFailure*>(&error)
+        ? "org/betterLostItems/salts_anti_aliasing/client/render/vulkan/fsr/NativeDrainException"
+        : "java/lang/IllegalStateException";
+    if (auto clazz = env->FindClass(type)) env->ThrowNew(clazz, error.what());
 }
 static jobjectArray strings(JNIEnv* env, const std::vector<std::string>& values) {
     auto array = env->NewObjectArray(static_cast<jsize>(values.size()), env->FindClass("java/lang/String"), nullptr);
@@ -44,7 +58,11 @@ static jobjectArray strings(JNIEnv* env, const std::vector<std::string>& values)
     return array;
 }
 static void release() {
-    if (context) { if (device && wait_idle) wait_idle(device); check(CALL(xessDestroyContext, context)); context=nullptr; }
+    if (context) {
+        if (output_width) await_graphics();
+        check(CALL(xessDestroyContext, context));
+        context = nullptr;
+    }
     output_width=output_height=quality=0;
 }
 #define JNI_METHOD(name) Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_xess_XessNativeBridge_##name
@@ -108,14 +126,16 @@ extern "C" JNIEXPORT jobjectArray JNICALL JNI_METHOD(deviceRequirements)(JNIEnv*
         return strings(env,out);
     } catch(const std::exception& e) { fail(env,e); return nullptr; }
 }
-extern "C" JNIEXPORT void JNICALL JNI_METHOD(create)(JNIEnv* env,jclass,jlong instance,jlong physical,jlong logical) {
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(create)(JNIEnv* env,jclass,jlong instance,jlong physical,jlong logical,jlong graphics) {
     try {
-        release(); device=reinterpret_cast<VkDevice>(logical);
+        if (context) throw std::runtime_error("XeSS context must be retired before replacement");
+        device = reinterpret_cast<VkDevice>(logical);
+        graphics_queue = reinterpret_cast<VkQueue>(graphics);
         auto loader=GetModuleHandleW(L"vulkan-1.dll");
         auto get_device_proc=reinterpret_cast<PFN_vkGetDeviceProcAddr>(GetProcAddress(loader,"vkGetDeviceProcAddr"));
         if(!get_device_proc) throw std::runtime_error("Vulkan loader unavailable");
-        wait_idle=reinterpret_cast<PFN_vkDeviceWaitIdle>(get_device_proc(device,"vkDeviceWaitIdle"));
-        if(!wait_idle) throw std::runtime_error("Vulkan device idle function unavailable");
+        wait_idle=reinterpret_cast<PFN_vkQueueWaitIdle>(get_device_proc(device,"vkQueueWaitIdle"));
+        if (!graphics_queue || !wait_idle) throw DrainFailure("XeSS graphics queue unavailable");
         check(CALL(xessVKCreateContext,reinterpret_cast<VkInstance>(instance),reinterpret_cast<VkPhysicalDevice>(physical),device,&context));
         // Start compilation during loading, before the first world frame consumes XeSS.
         check(CALL(xessVKBuildPipelines,context,VK_NULL_HANDLE,false,init_flags));
@@ -131,7 +151,7 @@ extern "C" JNIEXPORT jintArray JNICALL JNI_METHOD(settings)(JNIEnv* env,jclass,j
         xess_2d_t output{static_cast<uint32_t>(width),static_cast<uint32_t>(height)},optimal{},minimum{},maximum{};
         check(CALL(xessGetOptimalInputResolution,context,&output,static_cast<xess_quality_settings_t>(preset),&optimal,&minimum,&maximum));
         if(output_width!=output.x || output_height!=output.y || quality!=static_cast<uint32_t>(preset)) {
-            if(wait_idle) wait_idle(device);
+            if (output_width) await_graphics();
             xess_vk_init_params_t init{}; init.outputResolution=output; init.qualitySetting=static_cast<xess_quality_settings_t>(preset);
             // Scene is linear SDR with reversed-Z depth and undilated, unjittered pixel velocities.
             init.initFlags=init_flags;

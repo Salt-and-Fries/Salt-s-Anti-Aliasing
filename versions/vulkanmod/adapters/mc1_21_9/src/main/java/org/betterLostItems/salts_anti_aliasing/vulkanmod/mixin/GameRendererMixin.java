@@ -24,12 +24,29 @@ abstract class GameRendererMixin {
     @Shadow @Final private Minecraft minecraft;
     @Unique private boolean salts$changedScreenSize;
 
-    @Inject(method = "renderLevel", at = @At("HEAD"))
-    private void salts$beginWorld(DeltaTracker tracker, CallbackInfo info) {
-        SaltsVulkanModClient.beginWorld();
-        var scene = SaltsVulkanModClient.sceneOverride();
-        salts$changedScreenSize = scene != null;
-        if (scene != null) salts$updateScreenSize(scene.width, scene.height, tracker);
+    @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "renderLevel")
+    private void salts$viewScope(DeltaTracker tracker,
+            com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        SaltsVulkanModClient.enterView();
+        try { original.call(tracker); }
+        finally { SaltsVulkanModClient.exitView(); }
+    }
+
+    // Only the main render invocation may consume the acquired frame. Panorama faces call renderLevel directly.
+    @com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation(method = "render", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/client/renderer/GameRenderer;renderLevel(Lnet/minecraft/client/DeltaTracker;)V"))
+    private void salts$mainView(GameRenderer renderer, DeltaTracker tracker,
+            com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        try {
+            SaltsVulkanModClient.renderMainWorld(() -> {
+                var scene = SaltsVulkanModClient.sceneOverride();
+                salts$changedScreenSize = scene != null;
+                if (scene != null) salts$updateScreenSize(scene.width, scene.height, tracker);
+                original.call(renderer, tracker);
+            });
+        } finally {
+            salts$restoreSize(tracker);
+        }
     }
 
     @ModifyArg(method = "renderLevel", at = @At(value = "INVOKE", target =
@@ -49,7 +66,11 @@ abstract class GameRendererMixin {
             shift = At.Shift.AFTER))
     private void salts$resolveBeforeDepthClear(DeltaTracker tracker, CallbackInfo info) {
         SaltsVulkanModClient.afterWorld();
-        if (salts$changedScreenSize) {
+        salts$restoreSize(tracker);
+    }
+
+    @Unique private void salts$restoreSize(DeltaTracker tracker) {
+        if (salts$changedScreenSize && !SaltsVulkanModClient.nestedView()) {
             var window = minecraft.getWindow();
             salts$updateScreenSize(window.getWidth(), window.getHeight(), tracker);
             salts$changedScreenSize = false;
@@ -70,8 +91,6 @@ abstract class GameRendererMixin {
             "Lnet/minecraft/client/renderer/MultiBufferSource$BufferSource;endBatch()V", shift = At.Shift.AFTER))
     private void salts$resolveHand(CallbackInfo info) { SaltsVulkanModClient.endHand(); }
 
-    @Inject(method = "renderLevel", at = @At("RETURN"))
-    private void salts$resolveWorld(CallbackInfo info) { SaltsVulkanModClient.afterWorld(); SaltsVulkanModClient.endHand(); }
 
     @Inject(method = "render", at = @At("TAIL"))
     private void salts$metrics(DeltaTracker tracker, boolean renderLevel, CallbackInfo info) {

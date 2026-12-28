@@ -18,6 +18,14 @@ abstract class MultisamplePipelineMixin {
         samples.rasterizationSamples(signature.samples())
                 .alphaToCoverageEnable(signature.coverage() && !((PipelineStateAccessor) state).salts$blendState().enabled)
                 .sampleShadingEnable(signature.hand()).minSampleShading(signature.hand() ? 1f : 0f);
+        if (signature.color() != 0 && !org.betterLostItems.salts_anti_aliasing.vulkanmod.NativeVulkanSetup.dynamicRenderingEnabled()) {
+            // Pipelines retain compatibility information, not ownership of the pass object.
+            try (var pass = new org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.VulkanClassicPass(
+                    device, signature.color(), signature.depth())) {
+                infos.renderPass(pass.handle());
+                return original.call(device, cache, infos, allocator, result);
+            }
+        }
         if (signature.color() != 0) {
             try (var stack = org.lwjgl.system.MemoryStack.stackPush()) {
                 var rendering = VkPipelineRenderingCreateInfo.calloc(stack).sType$Default()

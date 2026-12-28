@@ -15,11 +15,16 @@ public final class IrisMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public List<String> getMixins() {
-        return LoadedMods.irisAaSupported()
+        return mixinsFor(LoadedMods.irisAaSupported());
+    }
+
+    /** Also queried by the release verifier without starting Minecraft or loading Iris. */
+    public static List<String> mixinsFor(boolean supported) {
+        return supported
                 ? List.of("IrisMixin", "IrisRenderTargetsMixin", "OptionMenuConstructorMixin", "ProfileSetMixin", "ShaderPackOptionsMixin",
                         "IrisMsaaFrontendCommandEncoderMixin", "IrisMsaaGraphicsPipelineMixin", "IrisMsaaGraphicsShaderMixin",
                         "IrisMsaaRenderPassCacheMixin", "IrisMsaaRenderingPipelineMixin", "IrisMsaaVulkanCommandEncoderMixin",
-                        "IrisMsaaWorldCommandsMixin")
+                        "IrisMsaaWorldCommandsMixin", "IrisHeapLifetimeMixin")
                 : List.of();
     }
 

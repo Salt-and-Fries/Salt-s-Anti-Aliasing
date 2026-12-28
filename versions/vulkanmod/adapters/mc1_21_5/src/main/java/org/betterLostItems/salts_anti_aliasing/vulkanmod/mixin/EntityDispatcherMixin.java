@@ -17,7 +17,7 @@ abstract class EntityDispatcherMixin {
     private <S extends EntityRenderState> void salts$geometry(EntityRenderer<?, S> renderer, S state, PoseStack pose,
             MultiBufferSource buffers, int light, Operation<Void> operation) {
         boolean entered = EntityMotionGeometry.enterEntity(((EntityTemporalState) state).saltsAntiAliasing$entityId());
-        MultiBufferSource capture = layer -> EntityMotionGeometry.captureCurrent("entity", layer, buffers.getBuffer(layer));
+        MultiBufferSource capture = !entered ? buffers : layer -> EntityMotionGeometry.captureCurrent("entity", layer, buffers.getBuffer(layer));
         try { operation.call(renderer, state, pose, capture, light); }
         finally { if (entered) EntityMotionGeometry.exitSubmission(); }
     }

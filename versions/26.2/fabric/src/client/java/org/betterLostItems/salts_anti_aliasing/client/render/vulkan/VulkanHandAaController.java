@@ -1,5 +1,6 @@
 package org.betterLostItems.salts_anti_aliasing.client.render.vulkan;
 
+import org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -26,6 +27,9 @@ public final class VulkanHandAaController {
     private TextureTarget target;
     private RenderTarget destination;
     private int samples;
+    private long completedResolves;
+
+    public long completedResolves() { return completedResolves; }
 
     /** Actual allocated hand coverage, available to diagnostics after a frame has resolved. */
     public int allocatedSamples() { return target == null ? 1 : samples; }
@@ -46,8 +50,6 @@ public final class VulkanHandAaController {
 
     public void maintain(AntiAliasingConfig config) {
         Minecraft mc = Minecraft.getInstance();
-        var runtime = SaltsAntiAliasingClient.runtimeOrNull();
-        if (runtime != null) config = runtime.effectiveConfigSnapshot();
         if (!enabled(config) || mc.level == null || mc.player == null || mc.player.isSpectator()
                 || !mc.options.getCameraType().isFirstPerson() || mc.gui.hud.isHidden()) {
             release();
@@ -79,8 +81,8 @@ public final class VulkanHandAaController {
         destination = null;
         var runtime = SaltsAntiAliasingClient.runtimeOrNull();
         if (runtime == null) return null;
-        AntiAliasingConfig config = runtime.effectiveConfigSnapshot();
-        if (!enabled(config)) return null;
+        AntiAliasingConfig config = runtime.configForRenderFrame();
+        if (!enabled(config) || !RenderingHealth.delivered(config.mode)) return null;
         RenderTarget main = renderer.mainRenderTarget();
         // Other presentation targets (for example a 3D HUD) retain vanilla's attachment pairing.
         if (color == null || depth == null || color.texture() != main.getColorTexture()
@@ -89,7 +91,10 @@ public final class VulkanHandAaController {
                 || depth.texture().getFormat() != GpuFormat.D32_FLOAT) return null;
         String signature = config.mode + ":" + main.width + ":" + main.height + ":"
                 + config.tuning.upscalerHandAa + ":" + config.tuning.upscalerHandAlphaToCoverage;
-        if (signature.equals(failedConfiguration)) return null;
+        if (signature.equals(failedConfiguration)) {
+            RenderingHealth.secondaryFailure("Hand AA unavailable for this configuration");
+            return null;
+        }
         try {
             var device = ((GpuDeviceAccessor) RenderSystem.getDevice()).saltsAntiAliasing$backend();
             if (!(device instanceof VulkanDevice vulkan)) return null;
@@ -97,14 +102,19 @@ public final class VulkanHandAaController {
             // can discard covered subsamples there and reveal dotted seams through the item.
             if (!VulkanMsaaCapabilities.handSampleShadingEnabled(vulkan)) {
                 failedConfiguration = signature;
+                RenderingHealth.secondaryFailure("Hand AA requires sample shading");
                 return null;
             }
             int wanted = VulkanMsaaCapabilities.bestSupportedSceneSamples(vulkan, GpuFormat.RGBA8_UNORM,
                     true, config.tuning.upscalerHandAa.samples());
-            if (wanted <= 1) { failedConfiguration = signature; return null; }
+            if (wanted <= 1) {
+                failedConfiguration = signature;
+                RenderingHealth.secondaryFailure("Hand MSAA unsupported for these attachments");
+                return null;
+            }
             if (target == null || target.width != main.width || target.height != main.height || samples != wanted) {
                 release();
-                target = VulkanMsaaState.withTextureSampleCount(wanted, () -> new TextureTarget("Salt's Upscaler Hand AA", main.width, main.height, true, GpuFormat.RGBA8_UNORM));
+                target = VulkanMsaaState.withTextureSampleCount(wanted, () -> new OwnedTextureTarget("Salt's Upscaler Hand AA", main.width, main.height, true, GpuFormat.RGBA8_UNORM));
                 samples = wanted;
             }
             try (var timing = VulkanGpuProfiler.scope("HandAA.background")) {
@@ -117,12 +127,19 @@ public final class VulkanHandAaController {
             handTiming = VulkanGpuProfiler.scope("HandAA.render");
             return target;
         } catch (RuntimeException failure) {
+            VulkanFailures.requireRecoverable(failure);
+            org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.secondaryFailure("Hand AA: " + failure.getMessage());
             failedConfiguration = signature;
-            destination = null;
+            abort();
             SaltsAntiAliasing.LOGGER.warn("Hand anti-aliasing unavailable for {}; using native hand rendering", signature, failure);
             release();
             return null;
         }
+    }
+
+    void abort() {
+        destination = null;
+        end();
     }
 
     public void end() {
@@ -130,11 +147,16 @@ public final class VulkanHandAaController {
         RenderTarget output = destination;
         destination = null;
         VulkanMsaaState.endHand();
-        if (handTiming != null) { handTiming.close(); handTiming = null; }
+        var timingScope = handTiming;
+        handTiming = null;
+        if (timingScope != null) timingScope.close();
         if (output == null) return;
         try (var timing = VulkanGpuProfiler.scope("HandAA.resolve")) {
             VulkanSceneMsaaController.resolveColor(target, output, samples);
+            completedResolves++;
         } catch (RuntimeException failure) {
+            VulkanFailures.requireRecoverable(failure);
+            org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.secondaryFailure("Hand AA: " + failure.getMessage());
             failedConfiguration = activeConfiguration;
             SaltsAntiAliasing.LOGGER.warn("Hand AA resolve failed; using native hand rendering", failure);
             release();
@@ -161,6 +183,11 @@ public final class VulkanHandAaController {
             pass.bindTexture("WorldSampler", source, RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
             pass.draw(3, 1, 0, 0);
         }
+    }
+
+    void releaseAfterIdle() {
+        abort();
+        release();
     }
 
     private void release() {

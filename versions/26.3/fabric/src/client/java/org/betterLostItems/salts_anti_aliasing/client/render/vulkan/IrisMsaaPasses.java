@@ -53,6 +53,9 @@ public final class IrisMsaaPasses {
     private static IrisMsaaSeedCopies seedCopies;
     private static boolean openingWorldPass;
     private static boolean insidePass;
+    // Keep the compiled MSAA pipeline generation intact until Iris can safely reload.
+    // In the interim its own Minecraft-owned variant supports a 1x dynamic render pass.
+    private static boolean lateFallback;
     private static int passWidth;
     private static int passHeight;
 
@@ -68,9 +71,16 @@ public final class IrisMsaaPasses {
 
     public static boolean shouldReloadPipeline() {
         Settings desired = requested();
-        if (desired.equals(appliedRequest) || desired.equals(reloadAttempt)) return false;
+        if ((!lateFallback && desired.equals(appliedRequest)) || desired.equals(reloadAttempt)) return false;
         reloadAttempt = desired;
         return true;
+    }
+
+    static void requestRetry() {
+        if (fallback == null || lateFallback) return;
+        fallback = null;
+        appliedRequest = OFF;
+        reloadAttempt = null;
     }
 
     public static boolean usesPackAaFallback() {
@@ -86,12 +96,14 @@ public final class IrisMsaaPasses {
             Function<ProgramSet, IrisRenderingPipeline> create) {
         Settings request = requested();
         appliedRequest = request;
+        lateFallback = false;
         reloadAttempt = null;
         if (usesPackAaFallback()) {
             compiled = OFF;
             RenderingHealth.failure(AntiAliasingMode.MSAA, fallback.reason());
             return create.apply(programs);
         }
+        fallback = null;
         compiled = supportedSettings(programs, request);
         if (request.samples() > 1 && compiled.samples() <= 1) {
             setFallback(request, "the shader pack's Vulkan attachments cannot use this sample count");
@@ -101,6 +113,7 @@ public final class IrisMsaaPasses {
             if (compiled.samples() > 1) fallback = null;
             return pipeline;
         } catch (RuntimeException failure) {
+            VulkanFailures.requireRecoverable(failure);
             if (compiled.samples() <= 1) throw failure;
             SaltsAntiAliasing.LOGGER.warn("Could not compile multisampled Iris pipelines; retaining the shader pack without MSAA", failure);
             setFallback(request, "Iris could not compile a multisampled pipeline");
@@ -117,11 +130,13 @@ public final class IrisMsaaPasses {
     private static Settings supportedSettings(ProgramSet programs, Settings request) {
         if (request.samples() <= 1) return OFF;
         VulkanDevice device = VulkanCommandBridge.getDevice();
-        int samples = request.samples();
+        var formats = new HashSet<GpuFormat>();
+        formats.add(GpuFormat.D32_FLOAT);
         for (var target : programs.getPackDirectives().getRenderTargetDirectives().getRenderTargetSettings().values()) {
-            GpuFormat format = Iris.getRenderBackend().getRenderTargetFormat(target.getInternalFormat().toGpuFormat());
-            samples = VulkanMsaaCapabilities.bestSupportedSceneSamples(device, format, true, samples);
+            formats.add(Iris.getRenderBackend().getRenderTargetFormat(target.getInternalFormat().toGpuFormat()));
         }
+        int samples = commonSamples(request.samples(),
+                formats.stream().mapToInt(format -> VulkanMsaaCapabilities.companionMask(device, format)).toArray());
         if (device.vkDevice().getCapabilities().vkCmdPushDescriptorSetKHR == 0L) samples = 1;
         if (samples <= 1) {
             SaltsAntiAliasing.LOGGER.warn("The Iris shader pack's Vulkan attachment formats or device do not support MSAA");
@@ -130,6 +145,14 @@ public final class IrisMsaaPasses {
         SaltsAntiAliasing.LOGGER.info("Using {}x MSAA for Iris world rendering (requested {}x)", samples, request.samples());
         return new Settings(samples, request.alphaToCoverage());
     }
+
+    static int commonSamples(int requested, int... masks) {
+        int supported = ~0;
+        for (int mask : masks) supported &= mask;
+        return VulkanMsaaCompatibility.bestSupportedSampleCount(supported, requested);
+    }
+
+    public static boolean useSingleSamplePass() { return insidePass && lateFallback; }
 
     public static int samples(WorldState world) {
         return world != null && !world.shadow() ? compiled.samples() : 1;
@@ -157,6 +180,7 @@ public final class IrisMsaaPasses {
     }
 
     public static void release() {
+        insidePass = false;
         IMAGES.values().forEach(Image::close);
         IMAGES.clear();
         POPULATED.clear();
@@ -194,6 +218,10 @@ public final class IrisMsaaPasses {
             KHRSynchronization2.vkCmdPipelineBarrier2KHR(command,
                     VkDependencyInfo.calloc(stack).sType$Default().pMemoryBarriers(barrier));
         }
+        if (lateFallback) {
+            RenderingHealth.failure(AntiAliasingMode.MSAA, fallback.reason());
+            return;
+        }
         VulkanSceneMsaaController.instance().irisResolved(compiled.samples());
         RenderingHealth.success(AntiAliasingMode.MSAA, passWidth, passHeight);
     }
@@ -214,6 +242,26 @@ public final class IrisMsaaPasses {
                 || iris.getWorldTargetPhase() == WorldRenderTargets.Phase.SHADOW) return false;
 
         int samples = compiled.samples();
+        if (!lateFallback) {
+            try {
+                // No command has been recorded yet. Allocate and compile all seed copies
+                // before any pass is opened or companion is marked populated.
+                for (var color : descriptor.colorAttachments()) {
+                    if (color != null && color.textureView() != null)
+                        prepare(command, color.textureView(), samples, false, color.clearValue().isPresent());
+                }
+                var depth = descriptor.depthAttachment();
+                if (depth != null && depth.textureView() != null)
+                    prepare(command, depth.textureView(), samples, true, depth.clearValue().isPresent());
+            } catch (RuntimeException failure) {
+                VulkanFailures.requireRecoverable(failure);
+                fallback = new Fallback(requestedPack(), appliedRequest, "Iris MSAA attachment setup failed");
+                lateFallback = true;
+                reloadAttempt = null;
+                RenderingHealth.failure(AntiAliasingMode.MSAA, fallback.reason());
+                SaltsAntiAliasing.LOGGER.warn("Using Iris single-sample world passes until the next shader reload", failure);
+            }
+        }
         var colors = VkRenderingAttachmentInfo.calloc(descriptor.colorAttachments().size(), stack);
         for (int i = 0; i < colors.capacity(); i++) {
             var attachment = descriptor.colorAttachments().get(i);
@@ -221,10 +269,13 @@ public final class IrisMsaaPasses {
             if (attachment == null || attachment.textureView() == null) continue;
             var original = attachment.textureView();
             boolean clear = attachment.clearValue().isPresent();
-            var image = companion(command, original, samples, false, clear);
-            int resolve = PipelineState.isInteger(original.texture().getFormat())
-                    ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_AVERAGE_BIT;
-            attach(info, original, image.view(), resolve, clear);
+            if (lateFallback) attachSingle(info, original, clear);
+            else {
+                var image = companion(command, original, samples, false, clear);
+                int resolve = PipelineState.isInteger(original.texture().getFormat())
+                        ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_AVERAGE_BIT;
+                attach(info, original, image.view(), resolve, clear);
+            }
             attachment.clearValue().ifPresent(value -> VulkanTextureOps.clearValue(
                     info.clearValue().color(), original.texture().getFormat(), value));
         }
@@ -234,9 +285,12 @@ public final class IrisMsaaPasses {
         if (depth != null && depth.textureView() != null) {
             var original = depth.textureView();
             boolean clear = depth.clearValue().isPresent();
-            var image = companion(command, original, samples, true, clear);
             depthInfo = VkRenderingAttachmentInfo.calloc(stack).sType$Default();
-            attach(depthInfo, original, image.view(), VulkanDepthResolver.depthResolveMode(VulkanCommandBridge.getDevice(), stack), clear);
+            if (lateFallback) attachSingle(depthInfo, original, clear);
+            else {
+                var image = companion(command, original, samples, true, clear);
+                attach(depthInfo, original, image.view(), VulkanDepthResolver.depthResolveMode(VulkanCommandBridge.getDevice(), stack), clear);
+            }
             if (clear) depthInfo.clearValue().depthStencil().depth((float) depth.clearValue().getAsDouble());
         }
 
@@ -259,6 +313,12 @@ public final class IrisMsaaPasses {
         return true;
     }
 
+    private static void attachSingle(VkRenderingAttachmentInfo info, GpuTextureView original, boolean clear) {
+        info.imageView(((VulkanGpuTextureView) original).vkImageView()).imageLayout(VK_IMAGE_LAYOUT_GENERAL)
+                .loadOp(clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
+                .storeOp(VK_ATTACHMENT_STORE_OP_STORE);
+    }
+
     private static void attach(VkRenderingAttachmentInfo info, GpuTextureView original, GpuTextureView multisampled,
             int resolve, boolean clear) {
         info.imageView(((VulkanGpuTextureView) multisampled).vkImageView()).imageLayout(VK_IMAGE_LAYOUT_GENERAL)
@@ -267,14 +327,27 @@ public final class IrisMsaaPasses {
                 .storeOp(VK_ATTACHMENT_STORE_OP_STORE);
     }
 
+    private static void prepare(VkCommandBuffer command, GpuTextureView original, int samples, boolean depth, boolean clear) {
+        var key = new ImageKey(original.texture(), original.baseMipLevel());
+        var image = IMAGES.get(key);
+        if (image == null) {
+            var format = original.texture().getFormat();
+            if ((VulkanMsaaCapabilities.companionMask(VulkanCommandBridge.getDevice(), format) & samples) == 0)
+                throw new IllegalStateException("Unsupported " + samples + "x Iris attachment " + format);
+            image = createImage(original, samples);
+            IMAGES.put(key, image);
+        }
+        if (!clear && !POPULATED.contains(key)) {
+            if (seedCopies == null) seedCopies = new IrisMsaaSeedCopies(command.getDevice());
+            seedCopies.prepare(image.texture().getFormat(), samples, depth);
+        }
+    }
+
     private static Image companion(VkCommandBuffer command, GpuTextureView original, int samples, boolean depth, boolean clear) {
         var key = new ImageKey(original.texture(), original.baseMipLevel());
-        var companion = IMAGES.computeIfAbsent(key, unused -> createImage(original, samples));
-        if (POPULATED.add(key) && !clear) {
-            if (seedCopies == null) seedCopies = new IrisMsaaSeedCopies(command.getDevice());
-            seedCopies.copy(command, original, companion.view(), samples, depth);
-        }
-        return companion;
+        var image = IMAGES.get(key);
+        if (POPULATED.add(key) && !clear) seedCopies.copy(command, original, image.view(), samples, depth);
+        return image;
     }
 
     private static Image createImage(GpuTextureView original, int samples) {

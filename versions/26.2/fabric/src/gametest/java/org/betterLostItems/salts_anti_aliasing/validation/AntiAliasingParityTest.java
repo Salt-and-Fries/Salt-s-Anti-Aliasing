@@ -15,6 +15,11 @@ import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneF
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanSceneMsaaController;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.fsr.FsrRuntime;
 import org.betterLostItems.salts_anti_aliasing.client.gui.AntiAliasingConfigScreen;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vulkan.VulkanDevice;
+import org.betterLostItems.salts_anti_aliasing.mixin.client.GpuDeviceAccessor;
+import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanOwnedTargetMemory;
+import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanPassResources;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.options.OptionsScreen;
 import net.minecraft.client.gui.screens.options.VideoSettingsScreen;
@@ -31,6 +36,7 @@ public final class AntiAliasingParityTest implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
+        var completed = new com.google.gson.JsonArray();
         context.runOnClient(client -> {
             SaltsAntiAliasingClient.runtime().editSettings(config -> {
                 config.mode = AntiAliasingMode.OFF;
@@ -48,13 +54,17 @@ public final class AntiAliasingParityTest implements FabricClientGameTest {
             world.getServer().runCommand("give @a minecraft:diamond_sword");
             context.waitTicks(80);
             for (AntiAliasingMode mode : AntiAliasingMode.implementedModes()) {
-                context.runOnClient(client -> {
+                record Start(long generation, long handResolves) {}
+                var before = context.computeOnClient(client -> {
+                    var start = new Start(RenderingHealth.lastFrame().generation(),
+                            VulkanHandAaController.instance().completedResolves());
                     SaltsAntiAliasingClient.runtime().editSettings(config -> {
                         config.mode = mode;
                         config.tuning.upscalerHandAa = RenderTuning.HandAa.MSAA_4X;
                         config.tuning.mipBiasMode = RenderTuning.MipBiasMode.AUTOMATIC;
                     });
                     SaltsAntiAliasingClient.runtime().retryRendering();
+                    return start;
                 });
                 context.waitTicks(30);
                 // An incorrect depth flag used to recreate every color-only FSR target every frame.
@@ -70,6 +80,21 @@ public final class AntiAliasingParityTest implements FabricClientGameTest {
                 context.waitTicks(30);
                 context.runOnClient(client -> {
                     var runtime = SaltsAntiAliasingClient.runtime();
+                    var outcome = RenderingHealth.lastFrame();
+                    if (outcome.generation() <= before.generation() || outcome.requested() != mode
+                            || outcome.effective() != mode || !outcome.success() || !outcome.secondaryFailure().isEmpty())
+                        throw new AssertionError("Expected a new completed " + mode + " frame, got " + outcome);
+                    if (mode.usesDedicatedUpscalePass() && VulkanHandAaController.instance().completedResolves() <= before.handResolves())
+                        throw new AssertionError("No hand resolve during " + mode);
+                    var entry = new com.google.gson.JsonObject();
+                    entry.addProperty("mode", mode.name());
+                    entry.addProperty("generation", outcome.generation());
+                    entry.addProperty("samples", outcome.samples());
+                    entry.addProperty("inputWidth", outcome.width());
+                    entry.addProperty("inputHeight", outcome.height());
+                    entry.addProperty("outputWidth", outcome.outputWidth());
+                    entry.addProperty("outputHeight", outcome.outputHeight());
+                    completed.add(entry);
                     String health = RenderingHealth.describe(mode);
                     System.out.println("SALTS_GPU_VALIDATION " + mode + " | " + health);
                     if (runtime.activeMode() != mode || health.contains("fallback:") || health.endsWith("preparing")) {
@@ -90,10 +115,49 @@ public final class AntiAliasingParityTest implements FabricClientGameTest {
                     }
                 });
                 context.takeScreenshot("salts-26.2-" + mode.name().toLowerCase(java.util.Locale.ROOT));
+                if (mode == AntiAliasingMode.SMAA) WorldChecks.verifyZeroStepSmaa(context);
                 if (mode == AntiAliasingMode.MSAA) {
                     verifyImprovedTransparency(context);
                     verifyMsaaVideoSettings(context);
                 }
+                if (mode.usesFsrFrameGeneration()) WorldChecks.verifyRejectedProxyRecovery(context, world.getServer());
+                if (Boolean.getBoolean("salts.validateRetirement")) {
+                    boolean ownsTargets = mode.usesDedicatedUpscalePass() || mode == AntiAliasingMode.MSAA
+                            || mode == AntiAliasingMode.TAA || mode == AntiAliasingMode.SSAA;
+                    long retired = context.computeOnClient(client -> {
+                        var backend = ((GpuDeviceAccessor) RenderSystem.getDevice()).saltsAntiAliasing$backend();
+                        long bytes = VulkanOwnedTargetMemory.totalBytes();
+                        if (bytes == 0 && ownsTargets)
+                            throw new AssertionError("No scene to retire for " + mode);
+                        // No menu or intervening inactive frame. Exercise the actual device-close owner.
+                        VulkanPassResources.release((VulkanDevice) backend);
+                        if (VulkanOwnedTargetMemory.totalBytes() != 0)
+                            throw new AssertionError("Leaked scene resources in " + mode);
+                        System.out.println("SALTS_RETIRED " + mode + " bytes=" + bytes);
+                        return RenderingHealth.lastFrame().generation();
+                    });
+                    context.waitTicks(12);
+                    context.runOnClient(client -> {
+                        var resumed = RenderingHealth.lastFrame();
+                        if (resumed.generation() <= retired || !resumed.success() || resumed.effective() != mode
+                                || !resumed.secondaryFailure().isEmpty()
+                                || (ownsTargets && VulkanOwnedTargetMemory.totalBytes() == 0))
+                            throw new AssertionError("Failed to resume after retirement " + resumed);
+                    });
+                }
+            }
+            context.runOnClient(client -> SaltsAntiAliasingClient.runtime().toggleDebugViews());
+            context.waitTicks(40);
+            context.runOnClient(client -> {
+                var runtime = SaltsAntiAliasingClient.runtime();
+                if (runtime.edgeDebugStats().edgeCoverage() <= 0)
+                    throw new AssertionError("No edge analysis of the high-contrast world");
+            });
+            WorldChecks.verifyEdges(context);
+            context.runOnClient(client -> SaltsAntiAliasingClient.runtime().toggleDebugViews());
+            if (Boolean.getBoolean("salts.validatePanorama")) {
+                context.waitTicks(10);
+                WorldChecks.verifyPanorama(context);
             }
             context.setScreen(() -> new VideoSettingsScreen(null, Minecraft.getInstance(), Minecraft.getInstance().options));
             // Fabric's button helper visits layouts but not entries nested inside OptionsList.
@@ -101,13 +165,20 @@ public final class AntiAliasingParityTest implements FabricClientGameTest {
                 if (!openSettings(client.gui.screen())) throw new AssertionError("AA settings entry missing from video options");
             });
             context.waitForScreen(AntiAliasingConfigScreen.class);
+            MenuChecks.verify(context);
             context.takeScreenshot("salts-26.2-settings");
             context.setScreen(() -> null);
             context.waitTicks(10);
         }
         try {
-            java.nio.file.Files.writeString(java.nio.file.Path.of("salts-validation-result.json"),
-                    "{\"status\":\"PASS\",\"minecraft\":\"26.2\"}\n");
+            var result = new com.google.gson.JsonObject();
+            result.addProperty("status", "PASS");
+            result.addProperty("minecraft", "26.2");
+            result.addProperty("runId", System.getenv("SALTS_VULKANMOD_RUN_ID"));
+            result.addProperty("deviceValidated", true);
+            result.add("skipped", new com.google.gson.JsonArray());
+            result.add("completed", completed);
+            java.nio.file.Files.writeString(java.nio.file.Path.of("salts-validation-result.json"), result.toString());
         } catch (java.io.IOException failure) {
             throw new java.io.UncheckedIOException(failure);
         }
@@ -147,10 +218,14 @@ public final class AntiAliasingParityTest implements FabricClientGameTest {
     private static void verifyMsaaVideoSettings(ClientGameTestContext context) {
         var previous = context.computeOnClient(client -> SaltsAntiAliasingClient.runtime().configSnapshot());
         try {
-            context.runOnClient(client -> SaltsAntiAliasingClient.runtime().editSettings(config -> {
-                config.msaaSampleLevel = MsaaSampleLevel.X16;
-                config.sharpenStrength = 0.25f;
-            }));
+            context.runOnClient(client -> {
+                var runtime = SaltsAntiAliasingClient.runtime();
+                runtime.setMsaaSampleLevel(MsaaSampleLevel.X16);
+                runtime.setSharpenStrength(.2f);
+                runtime.setSharpenStrength(.25f);
+                if (runtime.sharpenStrength() != .25f || runtime.msaaSampleLevel() != MsaaSampleLevel.X16)
+                    throw new AssertionError("Slider previews did not reach the runtime");
+            });
             context.waitTicks(5);
             // Sodium replaces the Options button's destination. Constructing the vanilla screen bypasses it.
             context.setScreen(() -> new OptionsScreen(null, Minecraft.getInstance().options, true));
@@ -164,8 +239,9 @@ public final class AntiAliasingParityTest implements FabricClientGameTest {
                 if (screen == null || !expected.equals(screen.getClass().getName()))
                     throw new AssertionError("Expected " + expected + ", got " + screen);
                 var msaa = VulkanSceneMsaaController.instance();
-                if (msaa.resolvedSamples() <= 1 || msaa.overrideMainTarget() != null)
-                    throw new AssertionError("World MSAA must resolve before Video Settings renders");
+                int wanted = Integer.highestOneBit(VulkanSceneMsaaController.spatialSampleMask() & 31);
+                if (wanted <= 1 || msaa.resolvedSamples() != wanted || msaa.overrideMainTarget() != null)
+                    throw new AssertionError("Expected " + wanted + "x world MSAA before Video Settings, got " + msaa.resolvedSamples());
                 System.out.println("SALTS_GPU_MSAA_MENU " + expected + " 16x requested, " + msaa.resolvedSamples() + "x resolved");
             });
         } finally {

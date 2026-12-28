@@ -22,7 +22,7 @@ Copy-Item build/dlss_bridge/Release/salts_dlss_bridge.dll native/redist/dlss/win
 .\gradlew.bat build
 ```
 
-The Java code requires bridge ABI 5 and rejects older DLLs. The bridge uses manual Vulkan
+The Java code requires bridge ABI 6 and rejects older DLLs. The bridge uses manual Vulkan
 integration, queries device requirements before device creation, tags reverse-Z depth and pixel
 motion vectors, and invokes Streamline's common presentation hooks each frame.
 

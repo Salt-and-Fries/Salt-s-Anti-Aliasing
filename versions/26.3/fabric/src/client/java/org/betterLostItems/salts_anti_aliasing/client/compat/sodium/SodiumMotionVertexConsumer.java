@@ -51,7 +51,7 @@ public final class SodiumMotionVertexConsumer extends MotionCapturingVertexConsu
         // Entity formats use float3 positions. An unfamiliar encoding must never be read as floats,
         // nor may partial geometry be matched against a previous frame. Rendering still proceeds.
         if (position == null || position.format() != GpuFormat.RGB32_FLOAT
-                || position.offset() < 0 || position.offset() + 12 > stride
+                || stride < 12 || position.offset() < 0 || position.offset() > stride - 12
                 || count < 0 || (count > 0 && ptr == 0)) {
             positions.invalidate();
         } else {

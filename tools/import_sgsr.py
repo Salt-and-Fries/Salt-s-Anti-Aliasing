@@ -1,95 +1,122 @@
-"""Reproduce the vendored SGSR adaptation from its pinned, checksum-verified upstream sources.
-Run with Python 3 from any directory; no third-party packages are required.
-"""
+"""Regenerate the two SGSR shader families or compare staged output with the checkout."""
+import argparse
+import hashlib
+import json
 from pathlib import Path
-import argparse,re,json,hashlib,shutil,urllib.request
-parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--minecraft-version',choices=['26.2','26.3'],default='26.3')
-args=parser.parse_args()
-root=Path(__file__).resolve().parents[1]
-sdk=root/'build/sgsr-sdk';assets=root/f'versions/{args.minecraft_version}/common/src/main/resources/assets/salts_anti_aliasing'
-shared_assets=root/'versions/common/src/main/resources/assets/salts_anti_aliasing'
-manifest=json.loads((shared_assets/'licenses/sgsr/source-manifest.json').read_text())
-commit=manifest['commit']
-# Download only pinned upstream inputs. Fail before changing packaged shaders if any digest differs.
-for name in ['LICENSE',*manifest['files']]:
-    target=sdk/name
-    if not target.exists():
-        target.parent.mkdir(parents=True,exist_ok=True)
-        target.write_bytes(urllib.request.urlopen(f'https://raw.githubusercontent.com/SnapdragonGameStudios/snapdragon-gsr/{commit}/{name}',timeout=30).read())
-    if name in manifest['files'] and hashlib.sha256(target.read_bytes()).hexdigest()!=manifest['files'][name]:
-        raise RuntimeError('Pinned SGSR source checksum mismatch: '+name)
-(sdk/'commit.txt').write_text(commit)
+import shutil
+import subprocess
+import tempfile
+import urllib.request
 
-shaders=assets/'shaders'; vendor=shaders/'include/sgsr';vendor.mkdir(parents=True,exist_ok=True)
-def source(path):return (sdk/path).read_text(encoding='utf-8-sig')
-def common(text):
-    text=re.sub(r'^#version .*$', '', text, count=1, flags=re.M)
-    text=re.sub(r'layout\(set\s*=\s*0,\s*binding\s*=\s*\d+\)\s*', '', text)
-    text=re.sub(r'layout\(std140,\s*set\s*=\s*0,\s*binding\s*=\s*0\)', 'layout(std140)', text)
-    text=text.replace('uniform readonly Params','uniform Params')
-    return text
-
-# Preserve the reference filter body. Only resource declarations and input/output names change.
-for filename,label in [('sgsr1_shader_mobile.frag','sgsr1_reference.glsl'),('sgsr1_shader_mobile_edge_direction.frag','sgsr1_edge_reference.glsl')]:
-    s=source('sgsr/v1/include/glsl/'+filename)
-    s=s[s.index('float fastLanczos2('):]
-    s=s.replace('void main()', 'vec4 sgsr1Filter(vec2 sgsrUv)')
-    s=s.replace('in_TEXCOORD0.xy','sgsrUv').replace('in_TEXCOORD0.x','sgsrUv.x').replace('in_TEXCOORD0.y','sgsrUv.y')
-    s=s.replace('ViewportInfo[0]', 'ViewportInfo').replace('OperationMode','1')
-    s=s.replace('EdgeThreshold','Sgsr1Controls.x').replace('EdgeSharpness','Sgsr1Controls.y')
-    s=s.replace('out_Target0.xyzw = color;', 'return color;').replace('int mode = 1;', 'const int mode = 1;')
-    # ES reference puts precision qualifiers on constructors; desktop GLSL only permits declarations.
-    s=re.sub(r'\b(highp|mediump|lowp)\s+(?=(?:[biud]?vec[234]|float|int|uint)\s*\()', '', s)
-    header='// Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.\n// SPDX-License-Identifier: BSD-3-Clause\n// Adapted resource interface; reference filter math preserved.\n'
-    (vendor/label).write_text(header+s,encoding='utf-8')
-    mode='edge' if 'edge_' in label else 'standard'
-    wrapper='''#version 450
-precision mediump float;
-precision highp int;
-'''+('#define UseEdgeDirection\n' if mode=='edge' else '')+'''uniform mediump sampler2D ps0;
-layout(std140) uniform Sgsr1Config { highp vec4 ViewportInfo; vec4 Sgsr1Controls; };
-layout(location=0) in highp vec2 texCoord;
-layout(location=0) out vec4 fragColor;
-#include <salts_anti_aliasing:sgsr/'''+label+'''>
-void main() { fragColor=sgsr1Filter(texCoord); }
-'''
-    (shaders/'post'/f'sgsr1_{mode}.fsh').write_text(wrapper)
-
-s=common(source('sgsr/v2/include/glsl_2_pass_fs/sgsr2_convert.fs'))
-# Read standard Z while retaining the reference's nearest-depth and depth-separation math.
-s=s.replace('textureGather(InputDepth,', 'sgsrDepthGather(InputDepth,')
-helper='''// The reference fragment path uses conventional depth. Its clip matrix is conjugated by the same Z flip.
-vec4 sgsrDepthGather(sampler2D image, vec2 uv, int component) {
-    return vec4(1.0)-textureGather(image,uv,0);
+ROOT = Path(__file__).resolve().parents[1]
+SDK = ROOT / "build/sgsr-sdk"
+TEMPLATES = ROOT / "tools/sgsr"
+ASSETS = Path("common/src/main/resources/assets/salts_anti_aliasing")
+NOTICES = ROOT / "versions" / ASSETS / "licenses/sgsr"
+MANIFEST = json.loads((NOTICES / "source-manifest.json").read_text())
+KERNELS = {
+    "include/sgsr/sgsr1_reference.glsl": "sgsr/v1/include/glsl/sgsr1_shader_mobile.frag",
+    "include/sgsr/sgsr1_edge_reference.glsl": "sgsr/v1/include/glsl/sgsr1_shader_mobile_edge_direction.frag",
+    "post/sgsr2_convert.fsh": "sgsr/v2/include/glsl_2_pass_fs/sgsr2_convert.fs",
+    "post/sgsr2_upscale.fsh": "sgsr/v2/include/glsl_2_pass_fs/sgsr2_upscale.fs",
 }
-'''
-s=s.replace('void main()',helper+'\nvoid main()')
-(shaders/'post/sgsr2_convert.fsh').write_text('#version 450\n'+s)
-s=common(source('sgsr/v2/include/glsl_2_pass_fs/sgsr2_upscale.fs'))
-helper='''// Defined edge replication: texelFetch is not covered by sampler clamp and otherwise reads out of bounds.
-vec4 sgsrColorFetch(sampler2D image, ivec2 pixel, int lod) {
-    return texelFetch(image,clamp(pixel,ivec2(0),textureSize(image,lod)-1),lod);
-}
-'''
-s=s.replace('texelFetch(InputColor,','sgsrColorFetch(InputColor,')
-s=s.replace('void main()',helper+'\nvoid main()')
-s=s.replace('Output = vec4(Upsampledcw.xyz, 0.0);','Output = vec4(Upsampledcw.xyz, 1.0);')
-(shaders/'post/sgsr2_upscale.fsh').write_text('#version 450\n'+s)
 
-for kind in ['entity','particle']:
-    text=(shaders/'post'/f'{kind}_motion.fsh').read_text()
-    text=text.replace('vec2 motion=(previousClip.xy/previousClip.w-currentClip.xy/currentClip.w)*0.5*JitterAndSize.zw;',
-                      'vec2 motion=currentClip.xy/currentClip.w-previousClip.xy/previousClip.w;')
-    text=text.replace('fragColor=vec4(clamp(motion,-JitterAndSize.zw,JitterAndSize.zw),0.0,1.0);',
-                      'fragColor=vec4(clamp(motion,vec2(-2.0),vec2(2.0))*0.2495+vec2(32767.0/65535.0),0.0,1.0);')
-    (shaders/'post'/f'sgsr2_{kind}_motion.fsh').write_text(text)
 
-notices=shared_assets/'licenses/sgsr';notices.mkdir(parents=True,exist_ok=True)
-shutil.copy2(sdk/'LICENSE',notices/'LICENSE-SGSR.txt')
-manifest['repository']='https://github.com/SnapdragonGameStudios/snapdragon-gsr'
-(notices/'source-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
-if args.minecraft_version=='26.2':
-    for path in (shaders/'post').glob('sgsr*.fsh'):
-        path.write_text(path.read_text().replace('#include <salts_anti_aliasing:','#moj_import <salts_anti_aliasing:'))
-print(f'Imported pinned SGSR shaders and notices for Minecraft {args.minecraft_version}')
+def sources():
+    for name, digest in MANIFEST["files"].items():
+        path = SDK / name
+        if not path.exists():
+            url = f"https://raw.githubusercontent.com/SnapdragonGameStudios/snapdragon-gsr/{MANIFEST['commit']}/{name}"
+            with urllib.request.urlopen(url, timeout=30) as response:
+                data = response.read()
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError(f"Unexpected download: {name}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Pinned source changed: {name}")
+
+
+def replace(text, old, new, expected=1):
+    if text.count(old) != expected:
+        raise ValueError(f"Expected {expected} sites for {old!r}")
+    return text.replace(old, new)
+
+
+def generate(stage, version):
+    if version == "26.4":
+        version = "26.3"  # Both releases use the same RenderPearl shader interface.
+    destination = (ROOT / "versions/renderpearl/src/main/resources/assets/salts_anti_aliasing/shaders"
+                   if version == "26.3" else ROOT / "versions" / version / ASSETS / "shaders")
+    shared = ROOT / "versions" / ASSETS / "shaders"
+    for output, source in KERNELS.items():
+        (stage / output).parent.mkdir(parents=True, exist_ok=True)
+        content = (SDK / source).read_text(encoding="utf-8-sig").rstrip("\n") + "\n"
+        (stage / output).write_bytes(content.encode())
+    # SDK digests and an exact patch keep all changes to the reference kernels reviewable.
+    subprocess.run(["git", "apply", "--no-index", "--whitespace=nowarn", TEMPLATES / "interface.patch"],
+                   cwd=stage, check=True)
+    # textureGather returns (left upper, right upper, right lower, left lower).
+    # Use precisely the centered 3x3 footprint for dilation, independent of reference depth clip.
+    convert = stage / "post/sgsr2_convert.fsh"
+    text = replace(convert.read_text(), "min(topLeft.x,min(min(maxC,btmLeft4),btmRight.x))",
+                   "min(btmLeft4, min(min(btmRight.x, btmRight.w), min(min(topLeft.w, topLeft.z), topRight.w)))")
+    convert.write_bytes(text.encode())
+    for wrapper in (TEMPLATES / version).glob("*.fsh"):
+        shutil.copyfile(wrapper, stage / "post" / wrapper.name)
+    for kind in ("entity", "particle"):
+        name = f"{kind}_motion.fsh"
+        text = (shared / "post" / name).read_text()
+        text = replace(text, "vec2 motion=(previousClip.xy/previousClip.w-currentClip.xy/currentClip.w)*0.5*JitterAndSize.zw;",
+                       "vec2 motion=currentClip.xy/currentClip.w-previousClip.xy/previousClip.w;")
+        text = replace(text, "fragColor=vec4(clamp(motion,-JitterAndSize.zw,JitterAndSize.zw),0.0,1.0);",
+                       "fragColor=vec4(clamp(motion,vec2(-2.0),vec2(2.0)),1.0,1.0);")
+        (stage / "post" / f"sgsr2_{name}").write_bytes(text.encode())
+    if version == "26.3":
+        shutil.copyfile(TEMPLATES / version / "output_srgb.glsl", stage / "include/sgsr/output_srgb.glsl")
+        path = stage / "post/sgsr2_upscale.fsh"
+        declaration = "layout(location = 0) out mediump vec4 Output;"
+        text = replace(path.read_text(), declaration, declaration +
+                       "\nlayout(location = 1) out highp vec4 DisplayColor;\n#include <salts_anti_aliasing:sgsr/output_srgb.glsl>")
+        for indent in ("    ", "        "):
+            line = "\n" + indent + "Output = vec4(Upsampledcw.xyz, 1.0);"
+            text = replace(text, line, line + "\n" + indent + "DisplayColor = sgsrSrgbOutput(Output);")
+        path.write_bytes(text.encode())
+    common = {"include/sgsr/sgsr1_reference.glsl", "include/sgsr/sgsr1_edge_reference.glsl",
+              "post/sgsr2_convert.fsh", "post/sgsr2_entity_motion.fsh", "post/sgsr2_particle_motion.fsh"}
+    outputs = []
+    for file in stage.rglob("*"):
+        if file.is_file():
+            relative = file.relative_to(stage)
+            root = shared if relative.as_posix() in common else destination
+            outputs.append((file, root / relative))
+    return outputs
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--minecraft-version", choices=["26.2", "26.3", "26.4"])
+    parser.add_argument("--check", action="store_true", help="Compare staged outputs without modifying assets")
+    args = parser.parse_args()
+    sources()
+    with tempfile.TemporaryDirectory() as temp:
+        files = [(SDK / "LICENSE", NOTICES / "LICENSE-SGSR.txt")]
+        for version in ([args.minecraft_version] if args.minecraft_version else ["26.2", "26.3"]):
+            files.extend(generate(Path(temp) / version, version))
+        unique = {}
+        for source, output in files:
+            if output in unique and unique[output].read_bytes() != source.read_bytes():
+                raise ValueError(f"Conflicting output for shared SGSR asset: {output}")
+            unique[output] = source
+        for output, source in unique.items():
+            if args.check:
+                if source.read_text(encoding="utf-8").rstrip("\n") != output.read_text(encoding="utf-8").rstrip("\n"):
+                    raise ValueError(f"SGSR asset differs: {output}")
+            else:
+                output.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, output)
+        print(f"SGSR checked {len(files)} staged assets at {MANIFEST['commit']}")
+
+
+if __name__ == "__main__":
+    main()

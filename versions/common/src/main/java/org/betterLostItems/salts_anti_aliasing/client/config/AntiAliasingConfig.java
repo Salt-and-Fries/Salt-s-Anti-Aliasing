@@ -16,6 +16,7 @@ public final class AntiAliasingConfig {
 
     public Integer configVersion;
     public AntiAliasingMode mode = AntiAliasingMode.OFF;
+    /** Kept for migration and round trips. Method-specific presets set the actual size. */
     public QualityPreset qualityPreset = QualityPreset.MEDIUM;
     public float sharpenStrength = DEFAULT_SHARPEN_STRENGTH;
     public MsaaSampleLevel msaaSampleLevel = MsaaSampleLevel.defaultLevel();
@@ -27,6 +28,7 @@ public final class AntiAliasingConfig {
     public SgsrQualityPreset sgsr2QualityPreset = SgsrQualityPreset.defaultPreset();
     public XessQualityPreset xessQualityPreset = XessQualityPreset.defaultPreset();
     public FsrQualityPreset fsrQualityPreset = FsrQualityPreset.defaultPreset();
+    /** Historical preference. Native modes always use the output dimensions. */
     public float internalResolutionScale = 1.0f;
     public RenderTuning tuning = new RenderTuning();
     @SerializedName("fsrSharpness")
@@ -106,6 +108,9 @@ public final class AntiAliasingConfig {
                 && tuning.debugView == RenderTuning.DebugView.REACTIVE_MASK) {
             tuning.debugView = RenderTuning.DebugView.NONE;
         }
+        if (debugViewsEnabled && tuning.debugView == RenderTuning.DebugView.NONE)
+            tuning.debugView = RenderTuning.DebugView.EDGES;
+        debugViewsEnabled = tuning.debugView == RenderTuning.DebugView.EDGES;
         dlssBridgePath = sanitizePath(dlssBridgePath);
         dlssPluginPath = sanitizePath(dlssPluginPath);
         dlssLogPath = sanitizePath(dlssLogPath);
@@ -195,7 +200,7 @@ public final class AntiAliasingConfig {
             case FSR2_SUPER_RESOLUTION, FSR3_SUPER_RESOLUTION, FSR3_SUPER_RESOLUTION_FRAME_GENERATION ->
                     fsrQualityPreset.scaleFactor();
             case NIS_UPSCALE, FSR1_UPSCALE, FSR1_RCAS -> nisUpscaleQualityPreset.scaleFactor();
-            default -> internalResolutionScale;
+            default -> 1f;
         };
     }
 
