@@ -26,19 +26,15 @@ project(":vulkanmod").projectDir = file("versions/vulkanmod")
 prism {
     sharedCommon("versions/common")
 
-    for (minecraftVersion in listOf("1.18.2", "1.19.2", "1.19.3", "1.19.4", "1.20", "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6", "1.21", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5")) {
-        version(minecraftVersion) { common(); fabric() }
-    }
+    val modern = providers.gradleProperty("built_in_vulkan_targets").get().split(",")
+    val selected = providers.gradleProperty("ciMinecraft").orNull
+    require(selected == null || selected in modern) { "Unknown built-in Vulkan target: $selected" }
+    val legacy = (groovy.json.JsonSlurper().parse(
+        settingsDir.resolve("versions/vulkanmod/compatibility/official-targets.json")) as List<*>)
+        .map { (it as Map<*, *>)["minecraft"].toString() }
 
-    for (minecraftVersion in listOf("1.21.9", "1.21.10", "1.21.11")) {
-        version(minecraftVersion) { common(); fabric() }
-    }
-
-    for (minecraftVersion in listOf("26.1", "26.1.1", "26.1.2")) {
-        version(minecraftVersion) { common(); fabric() }
-    }
-
-    for (minecraftVersion in providers.gradleProperty("built_in_vulkan_targets").get().split(",")) {
+    // Limit Loom setup in each matrix job. Release builds configure the entire project.
+    for (minecraftVersion in (if (selected == null) legacy + modern else listOf(selected))) {
         version(minecraftVersion) { common(); fabric() }
     }
 }

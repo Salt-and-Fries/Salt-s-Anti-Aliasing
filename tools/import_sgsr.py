@@ -45,7 +45,7 @@ def replace(text, old, new, expected=1):
 
 def generate(stage, version):
     if version in ("26.4", "26.4.1"):
-        version = "26.3"  # Both releases use the same RenderPearl shader interface.
+        version = "26.3"  # These releases share the RenderPearl shader interface.
     destination = (ROOT / "versions/renderpearl/src/main/resources/assets/salts_anti_aliasing/shaders"
                    if version == "26.3" else ROOT / "versions" / version / ASSETS / "shaders")
     shared = ROOT / "versions" / ASSETS / "shaders"

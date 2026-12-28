@@ -64,6 +64,14 @@ remain independent of NeoForge. Both builds read `built_in_vulkan_targets` from
 tests and mixins on both loaders. Each patch gets its own game dependency, pack
 metadata, release jar and exact Minecraft constraint.
 
+## Hosted checks
+
+The [GitHub workflow](../.github/workflows/remote.yml) reads the same target list.
+Each modern matrix job sets `-PciMinecraft=<version>` to configure Loom for that one
+release. This flag is for per-version tasks only. The root release collection always
+requires the full matrix. The VulkanMod job uses the complete project and verifies
+the older jars from `official-targets.json`.
+
 ## Commands
 
 Each version's common source set currently contains only portable code. Its compile

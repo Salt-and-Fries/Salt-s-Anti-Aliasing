@@ -62,7 +62,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           echo "Tested revision: $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
-          bash gradlew --no-daemon --max-workers=2 ":$MC:common:check" ":$MC:fabric:check" ":$MC:fabric:gametestClasses"
+          bash gradlew --no-daemon --max-workers=2 -PciMinecraft="$MC" ":$MC:common:check" ":$MC:fabric:check" ":$MC:fabric:gametestClasses"
           mkdir -p build/libs
           cp "versions/$MC/fabric/build/libs/salts-anti-aliasing-mc$MC-$(sed -n 's/^mod_version=//p' gradle.properties).jar" build/libs/
       - name: Run NeoForge tests and compare both jars
