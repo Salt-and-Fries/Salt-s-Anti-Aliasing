@@ -198,11 +198,16 @@ val collectJars = tasks.register<Sync>("collectJars") {
     }
 }
 
+val verifyVulkanModJars = tasks.register("verifyVulkanModJars") {
+    group = "verification"
+    dependsOn(vulkanModTargets.map { ":$it:fabric:verifyPublicJar" })
+}
+
 tasks.named("assemble") { dependsOn(collectJars) }
 tasks.named("check") {
     dependsOn(":common:check", ":vulkanmod:check")
     for (mc in builtInTargets) dependsOn(":$mc:common:check", ":$mc:fabric:check")
-    dependsOn(vulkanModTargets.map { ":$it:fabric:verifyPublicJar" })
+    dependsOn(verifyVulkanModJars)
 }
 
 val primaryTarget = providers.gradleProperty("minecraft_version").get()

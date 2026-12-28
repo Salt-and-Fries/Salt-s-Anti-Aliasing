@@ -11,10 +11,82 @@ concurrency:
   cancel-in-progress: true
 jobs:
   checks:
-    name: Hosted CI
+    name: VulkanMod tests and jars
     uses: Salt-and-Fries/shared-ci/.github/workflows/validate.yml@aadfdce2a48cf920270fbfa8d3c1b270420ce341
     with:
       java: '25'
       gradle: 'wrapper'
+  targets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      versions: ${{ steps.matrix.outputs.versions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: matrix
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from tools.build_loaders import ROOT, properties, targets
+          print("versions=" + json.dumps(targets(properties(ROOT / "gradle.properties"))))
+          PY
+
+  modern:
+    name: Fabric + NeoForge ${{ matrix.minecraft }}
+    needs: targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        minecraft: ${{ fromJSON(needs.targets.outputs.versions) }}
+    env:
+      MC: ${{ matrix.minecraft }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: basic
+          validate-wrappers: true
+      - name: Run Fabric tests and verify the release jar
+        timeout-minutes: 18
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Tested revision: $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          bash gradlew --no-daemon --max-workers=2 ":$MC:common:check" ":$MC:fabric:check" ":$MC:fabric:gametestClasses"
+          mkdir -p build/libs
+          cp "versions/$MC/fabric/build/libs/salts-anti-aliasing-mc$MC-$(sed -n 's/^mod_version=//p' gradle.properties).jar" build/libs/
+      - name: Run NeoForge tests and compare both jars
+        timeout-minutes: 14
+        run: python tools/build_loaders.py --reuse-fabric --mc "$MC"
+      - name: Summarize tests and collect sanitized evidence
+        if: always() && !cancelled()
+        run: python .github/ci/reports.py "versions/$MC/fabric/build" "loaders/build/$MC"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && !cancelled()
+        with:
+          name: evidence-${{ matrix.minecraft }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ci-reports/
+          if-no-files-found: error
+          retention-days: 5
+      - name: Save verified jars
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jars-mc${{ matrix.minecraft }}
+          path: |
+            build/libs/*.jar
+            build/loader-libs/*.jar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
   gpu:
     uses: Salt-and-Fries/shared-ci/.github/workflows/gpu.yml@aadfdce2a48cf920270fbfa8d3c1b270420ce341
