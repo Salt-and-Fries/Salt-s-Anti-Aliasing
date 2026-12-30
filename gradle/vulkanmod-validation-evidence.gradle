@@ -88,7 +88,9 @@ for (taskName in validationTasks) {
         def configuredLog = directory ? new File(rootProject.file(directory), project.minecraft_version + '-' + validationTask.name + '.txt')
                 : inherited ? new File(inherited.parentFile, inherited.name + '-' + UUID.randomUUID() + '.txt') : null
         // Keep full parity runs independent of the CPU-only client and VulkanMod filters.
-        def portable = validationTask.name == 'runPortableClientValidation'
+        def portable = validationTask.name == 'runPortableClientValidation' ||
+                (validationTask.name == 'runClientGameTest' && project.minecraft_version == '26.3' &&
+                        project.hasProperty('portableGameTest'))
         String modes = null
         if (portable) {
             modes = (SaltsValidationEvidence.MODES - ['DLSS_SUPER_RESOLUTION', 'XESS_SUPER_RESOLUTION',
@@ -119,7 +121,7 @@ for (taskName in validationTasks) {
             File dir = validationTask instanceof JavaExec ? validationTask.workingDir : validationTask.runDir.get().asFile
             new File(dir, 'salts-validation-result.json')
         }
-        def packaged = portable || validationTask.name == 'runPackagedClientValidation'
+        def packaged = validationTask.name in ['runPortableClientValidation', 'runPackagedClientValidation']
         def artifactDigest = {
             def jar = project.tasks.named(project.minecraft_version.startsWith('26.') ? 'jar' : 'remapJar')
                     .get().archiveFile.get().asFile

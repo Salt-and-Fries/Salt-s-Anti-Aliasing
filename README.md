@@ -36,6 +36,8 @@ The Linux and Mac jobs render offscreen frames with the packaged FSR 2 and 3 lib
 
 Linux x64 jobs launch the packaged Fabric jars for 26.4.1 with Minecraft's built-in Vulkan renderer and 26.1.2 with VulkanMod. Both check all 11 portable modes and Off in a world and save screenshots and a jar-specific receipt. The VulkanMod job also checks synchronization during preset changes, resize, resource reload and shutdown. The full hardware validation task still requires all 15 modes.
 
+The manual **Focused client** and **Focused compatibility** workflows run the same 12 portable cases in the 26.3 Fabric development client, respectively without and with the pinned stable Sodium build. They explicitly select `-PportableGameTest` for hosted Linux. Running `:26.3:fabric:runClientGameTest` without that flag still exercises the full hardware suite.
+
 ## Project Layout
 
 ```text
