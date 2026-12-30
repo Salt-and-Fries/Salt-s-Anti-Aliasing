@@ -106,6 +106,41 @@ jobs:
           compression-level: 0
           retention-days: 5
 
+  legacy-client:
+    name: Packaged VulkanMod client with synchronization validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      MC: '26.1.2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          cache-provider: basic
+          validate-wrappers: true
+      - name: Install software Vulkan and a virtual X11 desktop
+        run: |
+          bash .github/ci/linux.sh
+          sudo apt-get install -y --no-install-recommends xvfb xauth openbox flite1-dev
+      - name: Check the distributable jar, shader accesses, mode changes and resource lifetimes
+        run: bash .github/ci/linux-vulkanmod.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && !cancelled()
+        with:
+          name: evidence-vulkanmod-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            build/validation/*.txt
+            run/26.1.2/packaged-validation/salts-validation-receipt.json
+            run/26.1.2/packaged-validation/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 5
+
   desktop:
     name: Desktop tests (${{ matrix.host }})
     runs-on: ${{ matrix.host }}

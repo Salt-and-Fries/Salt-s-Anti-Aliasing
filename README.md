@@ -34,7 +34,7 @@ Open [Actions → Remote validation](https://github.com/Salt-and-Fries/Salt-s-An
 
 The Linux and Mac jobs render offscreen frames with the packaged FSR 2 and 3 libraries and check pixel values, quality presets, resizing, mode switching and shutdown. Linux uses Mesa with synchronization validation for FSR. Macs use SwiftShader.
 
-The Linux x64 job also launches the packaged 26.4.1 Fabric jar in a test world. It checks all 11 portable modes and Off, releases and recreates render resources, tests the settings menu and saves screenshots and a jar-specific receipt. The full hardware validation task still requires all 15 modes.
+Linux x64 jobs launch the packaged Fabric jars for 26.4.1 with Minecraft's built-in Vulkan renderer and 26.1.2 with VulkanMod. Both check all 11 portable modes and Off in a world and save screenshots and a jar-specific receipt. The VulkanMod job also checks synchronization during preset changes, resize, resource reload and shutdown. The full hardware validation task still requires all 15 modes.
 
 ## Project Layout
 

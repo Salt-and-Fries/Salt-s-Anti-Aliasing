@@ -54,3 +54,12 @@ ALSOFT_DRIVERS=null xvfb-run -a bash gradlew -PciMinecraft=26.4.1 :26.4.1:fabric
 ```
 
 This launches a separate test profile with RenderPearl's CPU device option enabled. The receipt in `run/26.4.1/portable-validation` must cover all 12 portable cases including Off. The standard `runPackagedClientValidation` task continues to require all 15 cases, including DLSS, XeSS and frame generation.
+
+For VulkanMod on Linux x64, install Openbox as well. The [packaged client check](../.github/ci/linux-vulkanmod.sh) downloads a checksum-pinned LunarG SDK and extracts its validation layer into a temporary directory. It enables synchronization validation, including the optional shader access checks, and fails if any portable mode is skipped.
+
+```bash
+export VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
+MC=26.1.2 RUNNER_TEMP="$(mktemp -d)" bash .github/ci/linux-vulkanmod.sh
+```
+
+Check `build/validation/` for the layer log and `run/26.1.2/packaged-validation/` for the screenshots and receipt. Both packaged client jobs upload their evidence to the workflow run.

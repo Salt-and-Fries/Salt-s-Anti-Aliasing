@@ -28,10 +28,10 @@ prism {
 
     val modern = providers.gradleProperty("built_in_vulkan_targets").get().split(",")
     val selected = providers.gradleProperty("ciMinecraft").orNull
-    require(selected == null || selected in modern) { "Unknown built-in Vulkan target: $selected" }
     val legacy = (groovy.json.JsonSlurper().parse(
         settingsDir.resolve("versions/vulkanmod/compatibility/official-targets.json")) as List<*>)
         .map { (it as Map<*, *>)["minecraft"].toString() }
+    require(selected == null || selected in modern || selected in legacy) { "Unknown Minecraft target: $selected" }
 
     // Limit Loom setup in each matrix job. Release builds configure the entire project.
     for (minecraftVersion in (if (selected == null) legacy + modern else listOf(selected))) {

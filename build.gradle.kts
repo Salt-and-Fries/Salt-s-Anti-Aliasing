@@ -66,7 +66,7 @@ prism {
             listOf("1.21.3", "1.21.3-20241023.131943", "0.114.1+1.21.3", "12.0.1", "mr9uxFGT"),
             listOf("1.21.4", "1.21.4-20241203.161809", "0.119.4+1.21.4", "13.0.4", "RAtVo03C"),
             listOf("1.21.5", "1.21.5-20250325.162830", "0.128.2+1.21.5", "14.0.2", "7pYvUnJk"))) {
-      if (ciMinecraft != null) continue
+      if (ciMinecraft != null && minecraftVersion != ciMinecraft) continue
       version(minecraftVersion) {
         javaVersion = if (minecraftVersion in listOf("1.18.2", "1.19.2", "1.19.3", "1.19.4", "1.20", "1.20.1", "1.20.2", "1.20.3", "1.20.4")) 17 else 21
         neoFormVersion = mappingsVersion
@@ -97,7 +97,7 @@ prism {
             Triple("1.21.9", "1.21.9-20250930.151910", "0.134.1+1.21.9"),
             Triple("1.21.10", "1.21.10-20251010.172816", "0.138.4+1.21.10"),
             Triple("1.21.11", "1.21.11-20251209.172050", "0.141.6+1.21.11"))) {
-      if (ciMinecraft != null) continue
+      if (ciMinecraft != null && minecraftVersion != ciMinecraft) continue
       version(minecraftVersion) {
         javaVersion = 21
         neoFormVersion = mappingsVersion
@@ -120,7 +120,7 @@ prism {
             "26.1" to "0.155.3+26.1.2",
             "26.1.1" to "0.155.3+26.1.2",
             "26.1.2" to "0.155.3+26.1.2")) {
-      if (ciMinecraft != null) continue
+      if (ciMinecraft != null && minecraftVersion != ciMinecraft) continue
       version(minecraftVersion) {
         javaVersion = 25
         neoFormVersion = "$minecraftVersion-1"
