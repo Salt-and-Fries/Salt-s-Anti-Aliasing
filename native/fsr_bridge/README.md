@@ -1,5 +1,8 @@
 # Salt's Anti Aliasing FSR Bridge
 
+For Linux and macOS, see the [portable Vulkan build](../../docs/desktop-platforms.md#rebuilding-fsr).
+The instructions below cover Windows x64, including its frame generation presenter.
+
 The release jar bundles the Windows x64 bridge DLL and AMD FidelityFX SDK v1.x Vulkan runtime under
 `assets/salts_anti_aliasing/native/windows-x86_64/`. At runtime the mod extracts those files to
 `.minecraft/salts_anti_aliasing/native/<version>/...` and loads the bridge from there.

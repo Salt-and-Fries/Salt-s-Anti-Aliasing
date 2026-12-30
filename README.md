@@ -28,9 +28,11 @@ Open [Actions → Remote validation](https://github.com/Salt-and-Fries/Salt-s-An
 - **Fabric + NeoForge** runs JUnit on each loader, compiles Fabric client tests, checks jar metadata, mixins and native payloads, and compares shaders and assets across loaders.
 - **VulkanMod tests and jars** runs the shared backend tests with Mesa software Vulkan and checks the 23 older Fabric jars.
 - **Windows shader compiler and JNI** runs the Windows-only executor test and exercises the bundled FSR bridge on x64.
+- **Desktop tests** runs the VulkanMod renderer and modern NeoForge tests on Linux ARM64 and both Intel and Apple Silicon Macs. Linux x64 runs the modern tests on both loaders across the full version matrix.
+- **Portable FSR builds** rebuilds the Linux and macOS libraries when the [native implementation](docs/desktop-platforms.md) changes.
 - The job summaries show the tested revision and counts. Download the paired jars from the run's **Artifacts** section, for example `jars-mc26.4.1`. Reports and jars expire after five days.
 
-The hosted checks do not start Minecraft or render frames with vendor upscalers. The separate client workflows exercise in-game scenarios and need hardware and drivers that support the requested features.
+The Linux and Mac jobs render offscreen frames with the packaged FSR 2 and 3 libraries and check pixel values, quality presets, resizing, mode switching and shutdown. Linux uses Mesa with synchronization validation for FSR. Macs use SwiftShader. The separate client workflows need a running game and hardware that supports the requested features.
 
 ## Project Layout
 
@@ -274,7 +276,7 @@ existing file and logs the reason. Reset All preserves native runtime paths.
 
 ## DLSS Super Resolution
 
-DLSS requires Windows x64, supported RTX hardware, Vulkan, and a user-downloaded NVIDIA runtime.
+DLSS requires supported RTX hardware, Vulkan and a user-supplied NVIDIA runtime. Linux users can try [the experimental NGX integration](docs/desktop-platforms.md#linux-dlss). The following setup uses Streamline on Windows x64.
 The public jar includes the mod's JNI bridge; NVIDIA's runtime DLLs are excluded from every build.
 Open **Video Settings → Anti Aliasing Settings**, select **DLSS Super Resolution**, then use
 **Set up DLSS** below Advanced controls. Download Streamline **2.14.16**,
@@ -321,11 +323,11 @@ salts.dlss.logPath
 
 The native bridge project lives in `native/dlss_bridge`. The normal Gradle build packages the prebuilt bridge from `native/redist/dlss/windows-x86_64`; rebuilding it requires a local NVIDIA Streamline SDK.
 
-Fabric 26.3 through 26.4.1 require bridge ABI 2; rebuild older bridge DLLs. Configure the runtime before starting Minecraft, because Streamline's required Vulkan extensions and features must be enabled when the device is created. Changing runtime paths during a session requires a restart.
+The shared renderer requires DLSS bridge ABI 6. Rebuild older custom bridges. Configure the runtime before starting Minecraft so the game can enable the required Vulkan extensions and features at device creation. Changing runtime paths during a session requires a restart.
 
 ## AMD FSR2/FSR3
 
-The Windows x64 release jar bundles the mod's FSR JNI bridge and AMD FidelityFX Vulkan runtime. Users should only need to install the jar, run Minecraft on Vulkan, and select an FSR mode.
+This branch packages FSR 2 and 3 Super Resolution for Windows x64, Linux x64 and ARM64, and macOS Intel and Apple Silicon in the same jar. Install the jar, select a supported Vulkan renderer, restart Minecraft and choose an FSR mode. Check [desktop compatibility](docs/desktop-platforms.md) for device requirements and test coverage. FSR 3 Frame Generation still needs the Windows x64 presenter.
 
 Advanced overrides are still available:
 
@@ -491,7 +493,7 @@ licenses. This proposed credit is included in the pending NVIDIA release review.
 - MSAA uses native Vulkan multisampled scene textures and resolves into Minecraft's main target after world rendering. Cutout textures keep Minecraft's binary alpha behavior by default, with optional alpha-to-coverage for players who prefer smoother cutout edges.
 - TAA uses jitter, a persistent history target, and dynamic uniforms.
 - DLSS redirects world rendering to a Streamline-selected internal-resolution target. Players connect the Windows x64 production runtime through Set up DLSS; NVIDIA DLLs are excluded from public jars. A documented custom-engine Project ID is used when no NVIDIA-issued application ID exists.
-- FSR2/FSR3 use the bundled FidelityFX Vulkan runtime on Windows x64 and can be overridden with explicit native paths. FSR3 Frame Generation uses the SDK replacement swapchain, dedicated queue roles, per-present interpolation state, and a HUD-less scene image.
+- FSR2/FSR3 load the bundled FidelityFX Vulkan runtime for the host platform and can be overridden with explicit native paths. FSR3 Frame Generation on Windows x64 uses the SDK replacement swapchain, dedicated queue roles, per-present interpolation state, and a HUD-less scene image.
 - Dynamic uniforms are uploaded through writable GPU buffers when Minecraft's post-chain uniforms are immutable.
 
 ## Development Principles

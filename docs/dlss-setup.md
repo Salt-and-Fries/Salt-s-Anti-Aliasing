@@ -1,5 +1,9 @@
 # Connecting a user-downloaded DLSS runtime
 
+On Linux, use the [experimental NGX build and launcher instructions](desktop-platforms.md#linux-dlss).
+
+## Windows Streamline
+
 Requirements: Windows x64, a supported NVIDIA RTX GPU and driver, Minecraft's Vulkan backend,
 and this mod. Gradle `runClient` supports the same setup as a launcher installation.
 
