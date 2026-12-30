@@ -11,7 +11,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   checks:
-    name: VulkanMod tests and jars
+    # The protected main branch requires the reusable job as "Hosted CI / Verify".
+    name: Hosted CI
     uses: Salt-and-Fries/shared-ci/.github/workflows/validate.yml@aadfdce2a48cf920270fbfa8d3c1b270420ce341
     with:
       java: '25'

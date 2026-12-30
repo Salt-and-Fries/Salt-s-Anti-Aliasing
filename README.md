@@ -26,7 +26,7 @@ Java 17 for 1.18.2–1.20.4; Java 21 for 1.20.5–1.21.11; Java 25 for 26.x
 Open [Actions → Remote validation](https://github.com/Salt-and-Fries/Salt-s-Anti-Aliasing/actions/workflows/remote.yml), choose **Run workflow**, select the branch and run it. Pull requests and pushes to `main` also trigger this workflow.
 
 - **Fabric + NeoForge** runs JUnit on each loader, compiles Fabric client tests, checks jar metadata, mixins and native payloads, and compares shaders and assets across loaders.
-- **VulkanMod tests and jars** runs the shared backend tests with Mesa software Vulkan and checks the 23 older Fabric jars.
+- **Hosted CI / Verify** runs the shared VulkanMod backend tests with Mesa software Vulkan and checks the 23 older Fabric jars.
 - **Windows shader compiler and JNI** runs the Windows-only executor test and exercises the bundled FSR bridge on x64.
 - **Desktop tests** runs the VulkanMod renderer and modern NeoForge tests on Linux ARM64 and both Intel and Apple Silicon Macs. Linux x64 runs the modern tests on both loaders across the full version matrix.
 - **Portable FSR builds** rebuilds the Linux and macOS libraries when the [native implementation](docs/desktop-platforms.md) changes.
