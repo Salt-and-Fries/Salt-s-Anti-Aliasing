@@ -4,13 +4,13 @@ Find setup instructions and compare anti-aliasing methods in the [Salt's Anti-Al
 
 Salt's Anti Aliasing is a client-side Minecraft mod for Fabric and NeoForge with anti-aliasing, sharpening, spatial and temporal upscaling, and FSR 3 frame generation.
 
-**Version 1.4** adds Minecraft **26.4 and 26.4.1** support. Install one jar for your exact Minecraft version and loader.
+**Version 1.4.1** adds [FSR 2 and FSR 3 upscaling on Linux and macOS](docs/desktop-platforms.md) and fixes VulkanMod window resizing. Install one jar for your exact Minecraft version and loader.
 
 **[NeoForge](docs/neoforge-compatibility.md)** supports Minecraft **26.2, 26.3, 26.4 and 26.4.1** with Java 25. Select Minecraft's built-in Vulkan renderer and restart. For older supported versions, use Fabric with VulkanMod.
 
 **Fabric** users on 26.4 and 26.4.1 should use the matching Fabric jar with Java 25, Fabric Loader 0.20.1 or newer and Fabric API for their exact release. Select Vulkan and restart Minecraft. See the [changelog](CHANGELOG.md#14) and [26.4 validation results](docs/fabric-26.4-implementation-validation.md).
 
-The **main** branch uses Prism to build Fabric jars for Minecraft releases supported by VulkanMod and for the built-in Vulkan renderer. The [changelog](CHANGELOG.md#14) covers the fixes leading up to 1.4. The [earlier validation results](docs/vulkanmod-port-progress.md) and [1.1 artifact report](docs/fabric-validation-report.json) describe historical builds.
+The **main** branch uses Prism to build Fabric jars for Minecraft releases supported by VulkanMod and for the built-in Vulkan renderer. The [changelog](CHANGELOG.md#141) covers the changes in 1.4.1. The [earlier validation results](docs/vulkanmod-port-progress.md) and [1.1 artifact report](docs/fabric-validation-report.json) describe historical builds.
 
 ```text
 VulkanMod targets: 1.18.2; 1.19.2–1.19.4; 1.20–1.20.6;
@@ -370,7 +370,7 @@ This keeps version-porting work contained. Other jar branches can provide a faca
 ```
 
 Run Gradle with Java 25 or newer. The root build verifies and collects all 27
-main Fabric jars as `build/libs/salts-anti-aliasing-mc<version>-1.4.jar`.
+main Fabric jars as `build/libs/salts-anti-aliasing-mc<version>-1.4.1.jar`.
 Each target also produces its jar under `versions/<version>/fabric/build/libs/`.
 
 After building Fabric, run `python tools/build_loaders.py --reuse-fabric` to build

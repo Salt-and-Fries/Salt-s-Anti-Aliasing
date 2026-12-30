@@ -1,6 +1,6 @@
 # Linux and macOS
 
-Use the jar for your Minecraft version and loader. Set the renderer to Vulkan, restart the game and check the active backend in Anti Aliasing Settings. On older Fabric versions the matching VulkanMod is required. Each jar built from this branch includes the platform libraries. The previously published 1.4 files have different contents.
+Use the jar for your Minecraft version and loader. Set the renderer to Vulkan, restart the game and check the active backend in Anti Aliasing Settings. On older Fabric versions the matching VulkanMod is required. Version 1.4.1 includes the platform libraries in every jar. Upgrade from 1.4 to use bundled FSR on Linux or macOS.
 
 | Feature | Linux x64 and ARM64 | macOS Intel and Apple Silicon |
 | --- | --- | --- |

@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.4.1
+
+### Linux and macOS
+
+- Added bundled FSR 2 and FSR 3 Super Resolution for Linux x64 and ARM64, Intel Macs and Apple Silicon. Select Vulkan and restart Minecraft. No separate FSR download is needed.
+- Added [experimental DLSS Super Resolution on Linux](https://github.com/Salt-and-Fries/Salt-s-Anti-Aliasing/blob/main/docs/desktop-platforms.md#linux-dlss). It requires a supported NVIDIA RTX GPU and a locally built NGX bridge.
+- FSR 3 Frame Generation and XeSS still require Windows x64. macOS requires a compatible Vulkan implementation.
+
+### Rendering and stability
+
+- Fixed a VulkanMod crash when resizing the window or recreating the swapchain.
+- Fixed synchronization problems that could affect geometry and shader data during rendering and screenshots.
+- Fixed MSAA on devices that support 4× but lack 2×. The mod uses 4× when both attachments support it and keeps your saved preference.
+
+### Testing
+
+- Expanded automated testing across Windows, Linux and macOS, including shader compilation, upscaling, mode changes, resizing and resource cleanup.
+
 ## 1.4
 
 ### NeoForge
