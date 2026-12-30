@@ -21,6 +21,9 @@ public final class VulkanModSmokeTest implements FabricClientGameTest {
             world.getServer().runCommand("summon minecraft:falling_block 4 -59 2 {BlockState:{Name:\"minecraft:gravel\"},NoGravity:1b,Time:-10000,Tags:[\"salts_motion\"]}");
             world.getServer().runCommand("tp @a 0 -56 -3 0 12");
             context.waitTicks(80);
+            context.runOnClient(client -> AcquisitionProbe.arm());
+            context.waitTicks(4);
+            context.runOnClient(client -> AcquisitionProbe.verify());
             var scenario = new ValidationScenario(action -> context.runOnClient(action::accept), context::waitTicks,
                     predicate -> context.waitFor(predicate::test), (predicate, ticks) -> context.waitFor(predicate::test, ticks),
                     command -> world.getServer().runCommand(command), name -> screenshot(context, name));

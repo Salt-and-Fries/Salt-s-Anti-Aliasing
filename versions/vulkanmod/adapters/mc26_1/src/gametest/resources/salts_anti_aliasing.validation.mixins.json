@@ -3,6 +3,7 @@
   "package": "org.betterLostItems.salts_anti_aliasing.validation.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
+    "OutOfDateAcquireMixin",
     "IntegratedServerShutdownMixin",
     "TerrainProjectionMixin"
   ],

@@ -15,6 +15,18 @@ public final class AcquiredImageWait {
         acquired = mainViewAvailable ? semaphore : 0;
         consumed = false;
     }
+    /** Only VulkanMod versions that fall through after a failed acquisition need this unwind. */
+    public static final class OutOfDate extends RuntimeException {
+        private OutOfDate() { super("Swapchain out of date", null, false, false); }
+    }
+
+    public static void requireAcquired(int result, long semaphore) {
+        acquired(result, semaphore);
+        // Only SUCCESS and SUBOPTIMAL define the image index or signal the acquire semaphore.
+        if (result == KHRSwapchain.VK_ERROR_OUT_OF_DATE_KHR) throw new OutOfDate();
+        if (!mainViewAvailable) throw new IllegalStateException("Swapchain acquisition failed: " + result);
+    }
+
     /** A second world in the same recording cannot recycle descriptors or retire unsent resources. */
     public static boolean claimMainView() {
         if (!mainViewAvailable) return false;
