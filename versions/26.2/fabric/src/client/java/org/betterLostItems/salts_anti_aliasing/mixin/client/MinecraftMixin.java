@@ -20,6 +20,7 @@ public abstract class MinecraftMixin {
         Minecraft minecraft = (Minecraft)(Object)this;
         result.getReturnValue().thenRun(() -> minecraft.execute(() -> {
             var runtime = org.betterLostItems.salts_anti_aliasing.client.SaltsAntiAliasingClient.runtimeOrNull();
+            org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanMsaaPipelineVariants.clearVariants();
             if (runtime != null) runtime.retryRendering();
             org.betterLostItems.salts_anti_aliasing.client.render.vulkan.ParticleMotionGeometry.clear();
         }));

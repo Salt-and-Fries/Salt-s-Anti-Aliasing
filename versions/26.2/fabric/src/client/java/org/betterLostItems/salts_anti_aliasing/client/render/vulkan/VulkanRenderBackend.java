@@ -5,16 +5,11 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import org.betterLostItems.salts_anti_aliasing.client.render.api.RenderBackend;
 import org.betterLostItems.salts_anti_aliasing.client.render.api.RenderBackendType;
 import org.betterLostItems.salts_anti_aliasing.client.render.api.RenderCapability;
-import org.betterLostItems.salts_anti_aliasing.client.render.api.RenderTargetDescriptor;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.dlss.DlssRuntime;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.fsr.FsrRuntime;
 
-import java.util.Collection;
 import java.util.EnumSet;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -29,8 +24,6 @@ public final class VulkanRenderBackend implements RenderBackend {
             RenderCapability.SPATIAL_UPSCALING,
             RenderCapability.TEMPORAL_AA
     );
-
-    private final Map<String, RenderTargetDescriptor> declaredTargets = new LinkedHashMap<>();
 
     /**
      * Handles type as part of the anti-aliasing render, configuration, or compatibility flow.
@@ -74,29 +67,6 @@ public final class VulkanRenderBackend implements RenderBackend {
             capabilities.add(RenderCapability.FSR_FRAME_GENERATION);
         }
         return capabilities;
-    }
-
-    /**
-     * Handles declare targets as part of the anti-aliasing render, configuration, or compatibility
-     * flow.
-     * @param targets targets value supplied by the caller or Minecraft callback
-     */
-    @Override
-    public void declareTargets(Collection<RenderTargetDescriptor> targets) {
-        declaredTargets.clear();
-        for (RenderTargetDescriptor target : targets) {
-            declaredTargets.put(target.id(), target);
-        }
-    }
-
-    /**
-     * Handles declared targets as part of the anti-aliasing render, configuration, or compatibility
-     * flow.
-     * @return render targets declared by the active backend
-     */
-    @Override
-    public List<RenderTargetDescriptor> declaredTargets() {
-        return List.copyOf(declaredTargets.values());
     }
 
     /**

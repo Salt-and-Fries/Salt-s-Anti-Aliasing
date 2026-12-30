@@ -8,9 +8,13 @@ import static org.lwjgl.vulkan.VK10.*;
 public final class LegacyRenderTargets {
     private static Window window;
     private LegacyRenderTargets(){}
-    public static void invalidate(){window=null;}
+    public static void invalidate() {
+        if (window != null) window.close();
+        window = null;
+    }
     public static Window window(){
-        if(window==null||window.handle!=Vulkan.getSwapChain())window=new Window();
+        if (window != null && window.handle != Vulkan.getSwapChain()) invalidate();
+        if (window == null) window = new Window();
         return window;
     }
     public static LegacyFramebuffer framebuffer(RenderTarget target){return target instanceof MainTarget?window():((LegacyTargetAccess)target).salts$framebuffer();}
@@ -30,6 +34,6 @@ public final class LegacyRenderTargets {
                     width,height,depthFormat,LegacyTextures.aspect(depthFormat),1,depthLayout,next->depthLayout=next,
                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         }
-        public void close(){} // Borrowed swapchain/depth objects are owned by VulkanMod.
+        // The base class owns only the pass. The borrowed window images stay with VulkanMod.
     }
 }

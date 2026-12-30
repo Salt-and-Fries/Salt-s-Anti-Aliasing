@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "toolchain": {
+    "generator": "Visual Studio 18 2026",
+    "msvc": "19.51.36248.0",
+    "configuration": "Release x64",
+    "cmake": "cmake version 4.3.0-rc2"
+  },
+  "sdk": {
+    "fidelityFX": "c6efa6bf7f2027b3ec94f28578bb5965eabb9e55",
+    "streamline": "2.14.1",
+    "xess": "de0fb9c1c510661c571164e1418ceca8101dab69"
+  },
+  "externalSha256": {
+    "fsrVulkanCoreHeader": "6d2ba4755774b1d129da6b8e661268b494d2d609df6217c6b6485acf7666b6c2",
+    "dlssVulkanCoreHeader": "2f64fd6c7c3f342b0e44f039f1c359b7f0e6cfcb71a7dca1cc5156282faa3b51",
+    "xessVulkanCoreHeader": "6d2ba4755774b1d129da6b8e661268b494d2d609df6217c6b6485acf7666b6c2",
+    "streamlineHeader": "48e9cb86f0ff6711304bdf3f7150f46466878bbefc21f648773267bc6a326285",
+    "streamlineImportLibrary": "197618c9db7f4d4e4553af5f33807958634d01cd68603b7ec5820a0d8cdba7d5",
+    "vulkanImportLibrary": "83826a646171121dadf6e974d2838d5e48cb9cebbbe431d9e368072439471813",
+    "jniHeader": "6059b8dcdfed1f6299006bb6e8d7a72f2344eedfaa74650281a39fd634afdbbc"
+  },
+  "inputs": {
+    "native/dlss_bridge/CMakeLists.txt": "e93e8c16de0207afff8db93e9d12d73934329a70ca642cf77c8d5a6bc91c1902",
+    "native/dlss_bridge/src/salts_dlss_bridge.cpp": "fcc8e4dbf8d4025020f3715b98c76dd19153286f7196a675aea10f8825496e88",
+    "native/dlss_bridge/src/vulkan_clear_compat.cpp": "f38d0c1119c1f9f58f31916333d74c965263a4589c2b69f98266110c14c08196",
+    "native/dlss_bridge/src/vulkan_clear_compat.h": "fc1ed285c3b52767af699399943f3e2462bbbf9782cd1d4576026c68f49e8d02",
+    "native/dlss_bridge/Stage-ReleaseRuntime.ps1": "8ef28438a4e0344a2d8ece14edabbc76e6db04d35c3eb4102837b22bd488aae1",
+    "native/dlss_bridge/tests/vulkan_clear_compat_test.cpp": "ea3040a18971ffd10416bd53c27dface8ada809c36f1abe45f375adca6f8cd3d",
+    "native/fsr_bridge/Build-FidelityFxRuntime.ps1": "ae7ae1637bc2d935a5e1e7e6c09295a2e8c6983ea8aaaef708af81c9cd612f42",
+    "native/fsr_bridge/CMakeLists.txt": "72202322d0a1f80f8a943def5c7099e7b4321d69c07960d21c9e5ca918a1c3eb",
+    "native/fsr_bridge/patches/fidelityfx-1.1.4-vulkan-correctness.patch": "eb2cbd558de868a25a70c567fd467dcf6e128a3d1357cd0cc3035a617e761323",
+    "native/fsr_bridge/src/present_capture.h": "79edcd5bb0c842854956694cb48624d3a0c2817929ebdcc06f41bb5b550a313e",
+    "native/fsr_bridge/src/salts_fsr_bridge.cpp": "f540fb950081dfc11e4d4f4f9efd0e897ade45b0b8944bd4f4ce3f3ed11db67e",
+    "native/fsr_bridge/tests/bridge_faults.cpp": "26197ef6ef20b9d6d6c27a4bdfc188274ecd14684515ef97da6d4c32075b0b5b",
+    "native/fsr_bridge/tests/CMakeLists.txt": "2b45ebc8f74622712b90ab889893713edee777835ef4b38f37c754e7db10a70a",
+    "native/fsr_bridge/tests/present_faults.cpp": "dbccb31a2856d76723cc49ff143120d21e80f0650b2e89a81c15053371132118",
+    "native/required-payload.json": "b046c76cb60208be059cc5fd4007416c17a9c6e2f5974929ea23d9a094407374",
+    "native/xess_bridge/Build-XessRuntime.ps1": "8f515a2c6df418df50559d36a81492b38c93339e27a747c39f791d8515073850",
+    "native/xess_bridge/CMakeLists.txt": "ee3cd745c120152d6dc0b7dae5aabc057c3f68e78c35395f9b675393c2b57510",
+    "native/xess_bridge/include/xess/xess.h": "59407552c4aad1847c1dd49fbf3fdd0af5147ff368b9825d549190bef08db33c",
+    "native/xess_bridge/include/xess/xess_vk.h": "e057f2d67281be39fcb96faeeef362ed8d15b8ea492285212a33c46042135424",
+    "native/xess_bridge/src/salts_xess_bridge.cpp": "8375cbaf40d4e368bf0f14bf3dc599463ebf6e87754c464eae93bca4268824b8"
+  },
+  "outputs": {
+    "native/redist/dlss/windows-x86_64/LICENSE-Streamline.txt": "7b6f23e7d6f3ad6292f9308d2b42cdc3d82ae4e9b2abb55f230279d83bedd43d",
+    "native/redist/dlss/windows-x86_64/salts_dlss_bridge.dll": "13cccc3b409f3715215d7a9ca71fe78838cfb43bf7c656e7ac0399d7a21d6d8e",
+    "native/redist/windows-x86_64/LICENSE-AMD-FidelityFX.txt": "c93d509cd69d50698796c9c3274247352736ef122a3197ace2010f0978e21aa6",
+    "native/redist/windows-x86_64/NOTICE.txt": "27b83ae7f91b8c911e7af4f7380b45ff32a952c142f00292b3779f75d78524d3",
+    "native/redist/windows-x86_64/amd_fidelityfx_vk.dll": "e90247835c8f022fe97b3737a46ebfa65314802a9f93f56f2d80a150af8400b1",
+    "native/redist/windows-x86_64/salts_fsr_bridge.dll": "94e07aa48dc3ca40f271efc773f451b735c44fabf7119385e57527b2d9e6d01b",
+    "native/redist/xess/windows-x86_64/LICENSE-Intel-XeSS.txt": "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df",
+    "native/redist/xess/windows-x86_64/bundle.properties": "d915db75b08841bf7d38a16d217b8bfd6f72ac3950511d70cc5be601cb39e3b3",
+    "native/redist/xess/windows-x86_64/libxess.dll": "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7",
+    "native/redist/xess/windows-x86_64/salts_xess_bridge.dll": "4c94e7d2f6efe6f3366c9e8d8160c02ceb6ec4d1441aab5c90d0b4d9a2f62ee7",
+    "native/redist/xess/windows-x86_64/third-party-programs.txt": "e8d8899dbfc4de0e8ca25560be9358e03c1405d7c956d20a1838c3c709b9b51c"
+  },
+  "tests": {
+    "presentFaults": "passed",
+    "bridgeFaults": "passed",
+    "dlssClear": "passed"
+  }
+}

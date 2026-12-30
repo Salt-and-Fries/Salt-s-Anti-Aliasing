@@ -23,6 +23,6 @@ abstract class MultisamplePipelineMixin {
         boolean cutout = name.contains("cutout") || name.contains("terrain");
         info.alphaToCoverageEnable(pass.alphaToCoverage && cutout && !PipelineState.BlendState.enable(access.salts$blendState()));
         info.sampleShadingEnable(pass.hand).minSampleShading(pass.hand ? 1f : 0f);
-        return operation.call(info, pass.world.samples());
+        return operation.call(info, pass.samples);
     }
 }

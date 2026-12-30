@@ -24,6 +24,15 @@ final class VulkanStorageColorTarget extends RenderTarget {
 
     @Override
     public void createBuffers(int width, int height) {
+        TargetConstruction.allocate(() -> allocateStorage(width, height), this::destroyBuffers);
+    }
+
+    @Override public void destroyBuffers() {
+        super.destroyBuffers();
+        width = height = 0;
+    }
+
+    private void allocateStorage(int width, int height) {
         RenderSystem.assertOnRenderThread();
         GpuDevice device = RenderSystem.getDevice();
         int maxTextureSize = device.getDeviceInfo().limits().maxTextureSize();

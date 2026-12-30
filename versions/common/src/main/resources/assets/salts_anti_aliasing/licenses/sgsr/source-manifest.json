@@ -14,7 +14,8 @@
     "sgsr/v1/include/glsl/sgsr1_shader_mobile.frag": "93e8db987dc79f62e68805f968d63989e5d50daebe4d040e4c7104047ad49139",
     "sgsr/v1/include/glsl/sgsr1_shader_mobile_edge_direction.frag": "0863ca68eaf10909ae5cf8455fb077497f80437580aa8e291aaca7529061934d",
     "sgsr/v1/include/hlsl/sgsr1_mobile.h": "ada85dc193372b520b4c72b766b2eba57797384eda064b935b815655f080aa34",
-    "sgsr/v1/include/hlsl/sgsr1_shader_mobile.hlsl": "fcebc33d6727aa56375d0db2b2047f54f4349365a43d9fd896f546091006049f"
+    "sgsr/v1/include/hlsl/sgsr1_shader_mobile.hlsl": "fcebc33d6727aa56375d0db2b2047f54f4349365a43d9fd896f546091006049f",
+    "LICENSE": "bc496633d3db8c6ca1362216ec382d361b69c7d5518acd6bbfd91503febfb3ef"
   },
   "repository": "https://github.com/SnapdragonGameStudios/snapdragon-gsr"
 }

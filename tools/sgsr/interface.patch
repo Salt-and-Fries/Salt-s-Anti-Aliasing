@@ -1,0 +1,521 @@
+--- a/include/sgsr/sgsr1_reference.glsl
++++ b/include/sgsr/sgsr1_reference.glsl
+@@ -1,52 +1,6 @@
+-#version 300 es
+-
+-//============================================================================================================
+-//
+-//
+-//                  Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
+-//                              SPDX-License-Identifier: BSD-3-Clause
+-//
+-//============================================================================================================
+-
+-precision mediump float;
+-precision highp int;
+-
+-////////////////////////
+-// USER CONFIGURATION //
+-////////////////////////
+-
+-/*
+-* Operation modes:
+-* RGBA -> 1
+-* RGBY -> 3
+-* LERP -> 4
+-*/
+-#define OperationMode 1
+-
+-#define EdgeThreshold 8.0/255.0
+-
+-#define EdgeSharpness 2.0
+-
+-// #define UseUniformBlock
+-
+-////////////////////////
+-////////////////////////
+-////////////////////////
+-
+-#if defined(UseUniformBlock)
+-layout (set=0, binding = 0) uniform UniformBlock
+-{
+-	highp vec4 ViewportInfo[1];
+-};
+-layout(set = 0, binding = 1) uniform mediump sampler2D ps0;
+-#else
+-uniform highp vec4 ViewportInfo[1];
+-uniform mediump sampler2D ps0;
+-#endif
+-
+-layout(location=0) in highp vec4 in_TEXCOORD0;
+-layout(location=0) out vec4 out_Target0;
+-
++// Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
++// SPDX-License-Identifier: BSD-3-Clause
++// Adapted resource interface; reference filter math preserved.
+ float fastLanczos2(float x)
+ {
+ 	float wA = x-4.0;
+@@ -61,42 +15,42 @@
+ 	return vec2(w, w * c);	
+ }
+ 
+-void main()
++vec4 sgsr1Filter(vec2 sgsrUv)
+ {
+-	int mode = OperationMode;
+-	float edgeThreshold = EdgeThreshold;
+-	float edgeSharpness = EdgeSharpness;
++	const int mode = 1;
++	float edgeThreshold = Sgsr1Controls.x;
++	float edgeSharpness = Sgsr1Controls.y;
+ 
+ 	vec4 color;
+ 	if(mode == 1)
+-		color.xyz = textureLod(ps0,in_TEXCOORD0.xy,0.0).xyz;
++		color.xyz = textureLod(ps0,sgsrUv,0.0).xyz;
+ 	else
+-		color.xyzw = textureLod(ps0,in_TEXCOORD0.xy,0.0).xyzw;
++		color.xyzw = textureLod(ps0,sgsrUv,0.0).xyzw;
+ 
+ 	highp float xCenter;
+-	xCenter = abs(in_TEXCOORD0.x+-0.5);
++	xCenter = abs(sgsrUv.x+-0.5);
+ 	highp float yCenter;
+-	yCenter = abs(in_TEXCOORD0.y+-0.5);
++	yCenter = abs(sgsrUv.y+-0.5);
+ 
+ 	//todo: config the SR region based on needs
+ 	//if ( mode!=4 && xCenter*xCenter+yCenter*yCenter<=0.4 * 0.4)
+ 	if ( mode!=4)
+ 	{
+-		highp vec2 imgCoord = ((in_TEXCOORD0.xy*ViewportInfo[0].zw)+vec2(-0.5,0.5));
++		highp vec2 imgCoord = ((sgsrUv*ViewportInfo.zw)+vec2(-0.5,0.5));
+ 		highp vec2 imgCoordPixel = floor(imgCoord);
+-		highp vec2 coord = (imgCoordPixel*ViewportInfo[0].xy);
++		highp vec2 coord = (imgCoordPixel*ViewportInfo.xy);
+ 		vec2 pl = (imgCoord+(-imgCoordPixel));
+ 		vec4  left = textureGather(ps0,coord, mode);
+ 
+ 		float edgeVote = abs(left.z - left.y) + abs(color[mode] - left.y)  + abs(color[mode] - left.z) ;
+ 		if(edgeVote > edgeThreshold)
+ 		{
+-			coord.x += ViewportInfo[0].x;
++			coord.x += ViewportInfo.x;
+ 
+-			vec4 right = textureGather(ps0,coord + highp vec2(ViewportInfo[0].x, 0.0), mode);
++			vec4 right = textureGather(ps0,coord + vec2(ViewportInfo.x, 0.0), mode);
+ 			vec4 upDown;
+-			upDown.xy = textureGather(ps0,coord + highp vec2(0.0, -ViewportInfo[0].y),mode).wz;
+-			upDown.zw  = textureGather(ps0,coord+ highp vec2(0.0, ViewportInfo[0].y), mode).yx;
++			upDown.xy = textureGather(ps0,coord + vec2(0.0, -ViewportInfo.y),mode).wz;
++			upDown.zw  = textureGather(ps0,coord+ vec2(0.0, ViewportInfo.y), mode).yx;
+ 
+ 			float mean = (left.y+left.z+right.x+right.w)*0.25;
+ 			left = left - vec4(mean);
+@@ -138,5 +92,5 @@
+ 	}
+ 
+ 	color.w = 1.0;  //assume alpha channel is not used
+-	out_Target0.xyzw = color;
++	return color;
+ }
+--- a/include/sgsr/sgsr1_edge_reference.glsl
++++ b/include/sgsr/sgsr1_edge_reference.glsl
+@@ -1,58 +1,6 @@
+-#version 300 es
+-
+-//============================================================================================================
+-//
+-//
+-//                  Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
+-//                              SPDX-License-Identifier: BSD-3-Clause
+-//
+-//============================================================================================================
+-
+-precision mediump float;
+-precision highp int;
+-
+-////////////////////////
+-// USER CONFIGURATION //
+-////////////////////////
+-
+-/*
+-* Operation modes:
+-* RGBA -> 1
+-* RGBY -> 3
+-* LERP -> 4
+-*/
+-#define OperationMode 1
+-
+-/*
+-* If set, will use edge direction to improve visual quality
+-* Expect a minimal cost increase
+-*/
+-// #define UseEdgeDirection
+-
+-#define EdgeThreshold 8.0/255.0
+-
+-#define EdgeSharpness 2.0
+-
+-// #define UseUniformBlock
+-
+-////////////////////////
+-////////////////////////
+-////////////////////////
+-
+-#if defined(UseUniformBlock)
+-layout (set=0, binding = 0) uniform UniformBlock
+-{
+-	highp vec4 ViewportInfo[1];
+-};
+-layout(set = 0, binding = 1) uniform mediump sampler2D ps0;
+-#else
+-uniform highp vec4 ViewportInfo[1];
+-uniform mediump sampler2D ps0;
+-#endif
+-
+-layout(location=0) in highp vec4 in_TEXCOORD0;
+-layout(location=0) out vec4 out_Target0;
+-
++// Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
++// SPDX-License-Identifier: BSD-3-Clause
++// Adapted resource interface; reference filter math preserved.
+ float fastLanczos2(float x)
+ {
+ 	float wA = x-4.0;
+@@ -96,44 +44,44 @@
+ 	return dir;
+ }
+ 
+-void main()
++vec4 sgsr1Filter(vec2 sgsrUv)
+ {
+ 	vec4 color;
+-	if(OperationMode == 1)
+-		color.xyz = textureLod(ps0,in_TEXCOORD0.xy,0.0).xyz;
++	if(1 == 1)
++		color.xyz = textureLod(ps0,sgsrUv,0.0).xyz;
+ 	else
+-		color.xyzw = textureLod(ps0,in_TEXCOORD0.xy,0.0).xyzw;
++		color.xyzw = textureLod(ps0,sgsrUv,0.0).xyzw;
+ 
+ 	highp float xCenter;
+-	xCenter = abs(in_TEXCOORD0.x+-0.5);
++	xCenter = abs(sgsrUv.x+-0.5);
+ 	highp float yCenter;
+-	yCenter = abs(in_TEXCOORD0.y+-0.5);
++	yCenter = abs(sgsrUv.y+-0.5);
+ 
+ 	//todo: config the SR region based on needs
+-	//if ( OperationMode!=4 && xCenter*xCenter+yCenter*yCenter<=0.4 * 0.4)
+-	if ( OperationMode!=4)
++	//if ( 1!=4 && xCenter*xCenter+yCenter*yCenter<=0.4 * 0.4)
++	if ( 1!=4)
+ 	{
+-		highp vec2 imgCoord = ((in_TEXCOORD0.xy*ViewportInfo[0].zw)+vec2(-0.5,0.5));
++		highp vec2 imgCoord = ((sgsrUv*ViewportInfo.zw)+vec2(-0.5,0.5));
+ 		highp vec2 imgCoordPixel = floor(imgCoord);
+-		highp vec2 coord = (imgCoordPixel*ViewportInfo[0].xy);
++		highp vec2 coord = (imgCoordPixel*ViewportInfo.xy);
+ 		vec2 pl = (imgCoord+(-imgCoordPixel));
+-		vec4  left = textureGather(ps0,coord, OperationMode);
++		vec4  left = textureGather(ps0,coord, 1);
+ 
+-		float edgeVote = abs(left.z - left.y) + abs(color[OperationMode] - left.y)  + abs(color[OperationMode] - left.z) ;
+-		if(edgeVote > EdgeThreshold)
++		float edgeVote = abs(left.z - left.y) + abs(color[1] - left.y)  + abs(color[1] - left.z) ;
++		if(edgeVote > Sgsr1Controls.x)
+ 		{
+-			coord.x += ViewportInfo[0].x;
++			coord.x += ViewportInfo.x;
+ 
+-			vec4 right = textureGather(ps0,coord + highp vec2(ViewportInfo[0].x, 0.0), OperationMode);
++			vec4 right = textureGather(ps0,coord + vec2(ViewportInfo.x, 0.0), 1);
+ 			vec4 upDown;
+-			upDown.xy = textureGather(ps0,coord + highp vec2(0.0, -ViewportInfo[0].y),OperationMode).wz;
+-			upDown.zw  = textureGather(ps0,coord+ highp vec2(0.0, ViewportInfo[0].y), OperationMode).yx;
++			upDown.xy = textureGather(ps0,coord + vec2(0.0, -ViewportInfo.y),1).wz;
++			upDown.zw  = textureGather(ps0,coord+ vec2(0.0, ViewportInfo.y), 1).yx;
+ 
+ 			float mean = (left.y+left.z+right.x+right.w)*0.25;
+ 			left = left - vec4(mean);
+ 			right = right - vec4(mean);
+ 			upDown = upDown - vec4(mean);
+-			color.w =color[OperationMode] - mean;
++			color.w =color[1] - mean;
+ 
+ 			float sum = (((((abs(left.x)+abs(left.y))+abs(left.z))+abs(left.w))+(((abs(right.x)+abs(right.y))+abs(right.z))+abs(right.w)))+(((abs(upDown.x)+abs(upDown.y))+abs(upDown.z))+abs(upDown.w)));				
+ 			float sumMean = 1.014185e+01/sum;
+@@ -160,7 +108,7 @@
+ 			float finalY = aWY.y/aWY.x;
+ 			float maxY = max(max(left.y,left.z),max(right.x,right.w));
+ 			float minY = min(min(left.y,left.z),min(right.x,right.w));
+-			float deltaY = clamp(EdgeSharpness*finalY, minY, maxY) -color.w;			
++			float deltaY = clamp(Sgsr1Controls.y*finalY, minY, maxY) -color.w;			
+ 			
+ 			//smooth high contrast input
+ 			deltaY = clamp(deltaY, -23.0 / 255.0, 23.0 / 255.0);
+@@ -172,5 +120,5 @@
+ 	}
+ 
+ 	color.w = 1.0;  //assume alpha channel is not used
+-	out_Target0.xyzw = color;
++	return color;
+ }
+--- a/post/sgsr2_convert.fsh
++++ b/post/sgsr2_convert.fsh
+@@ -1,4 +1,5 @@
+-#version 320 es
++#version 450
++
+ 
+ //============================================================================================================
+ //
+@@ -14,10 +15,10 @@
+ layout(location = 0) out vec4 MotionDepthClipAlphaBuffer;
+ layout(location = 0) in highp vec2 texCoord;
+ 
+-layout(set = 0, binding = 1) uniform mediump sampler2D InputDepth;
+-layout(set = 0, binding = 2) uniform mediump sampler2D InputVelocity;
++uniform mediump sampler2D InputDepth;
++uniform mediump sampler2D InputVelocity;
+ 
+-layout(std140, set = 0, binding = 0) uniform Params
++layout(std140) uniform Params
+ {
+     vec4                 clipToPrevClip[4];
+     vec2                 renderSize;
+@@ -30,14 +31,12 @@
+     float                minLerpContribution;
+     float                reset;
+     uint                 bSameCamera;
++    highp mat4 skyClipToPrevious;
+ } params;
+ 
+-vec2 decodeVelocityFromTexture(vec2 ev) {
+-    const float inv_div = 1.0f / (0.499f * 0.5f);
+-    vec2 dv;
+-    dv.xy = ev.xy * inv_div - 32767.0f / 65535.0f * inv_div;
+-    //dv.z = uintBitsToFloat((uint(round(ev.z * 65535.0f)) << 16) | uint(round(ev.w * 65535.0f)));
+-    return dv;
++// The reference fragment path uses conventional depth. Its clip matrix is conjugated by the same Z flip.
++vec4 sgsrDepthGather(sampler2D image, vec2 uv, int component) {
++    return vec4(1.0)-textureGather(image,uv,0);
+ }
+ 
+ void main()
+@@ -56,13 +55,13 @@
+     //topLeft  efba
+     //topRight ghdc
+ 
+-    vec4 btmLeft = textureGather(InputDepth, gatherCoord, 0);
++    vec4 btmLeft = sgsrDepthGather(InputDepth, gatherCoord, 0);
+     vec2 v10 = vec2(params.renderSizeRcp.x * 2.0f, 0.0);
+-    vec4 btmRight = textureGather(InputDepth,(gatherCoord+v10), 0);
++    vec4 btmRight = sgsrDepthGather(InputDepth,(gatherCoord+v10), 0);
+     vec2 v12 = vec2(0.0, params.renderSizeRcp.y * 2.0f);
+-	vec4 topLeft = textureGather(InputDepth,(gatherCoord+v12), 0);
++	vec4 topLeft = sgsrDepthGather(InputDepth,(gatherCoord+v12), 0);
+ 	vec2 v14 = vec2(params.renderSizeRcp.x * 2.0f, params.renderSizeRcp.y * 2.0f);
+-	vec4 topRight = textureGather(InputDepth,(gatherCoord+v14), 0);
++	vec4 topRight = sgsrDepthGather(InputDepth,(gatherCoord+v14), 0);
+ 	float maxC = min(min(min(btmLeft.z,btmRight.w),topLeft.y),topRight.x);
+ 	float btmLeft4 = min(min(min(btmLeft.y,btmLeft.x),btmLeft.z),btmLeft.w);
+ 	float btmLeftMax9 = min(topLeft.x,min(min(maxC,btmLeft4),btmRight.x));
+@@ -94,9 +93,9 @@
+     vec4 EncodedVelocity = texelFetch(InputVelocity, ivec2(InputPos), 0);
+ 
+     vec2 motion;
+-    if (EncodedVelocity.x > 0.0)
++    if (EncodedVelocity.z > 0.5)
+     {
+-        motion = decodeVelocityFromTexture(EncodedVelocity.xy);
++        motion = EncodedVelocity.xy;
+     }
+     else
+     {
+@@ -107,6 +106,13 @@
+ #endif
+         vec3 Position = vec3(ScreenPos, btmLeftMax9);    //this_clip
+         vec4 PreClip = params.clipToPrevClip[3] + ((params.clipToPrevClip[2] * Position.z) + ((params.clipToPrevClip[1] * ScreenPos.y) + (params.clipToPrevClip[0] * ScreenPos.x)));
++        // Only an all-clear neighborhood is sky. Nearby solids retain camera translation.
++        if (btmLeftMax9 >= 1.0 - 1e-7)
++            PreClip = params.skyClipToPrevious * vec4(Position, 1.0);
++        if (!(PreClip.w > 1e-5) || any(isnan(PreClip)) || any(isinf(PreClip))) {
++            MotionDepthClipAlphaBuffer = vec4(0.0, 0.0, 1.0, 1.0);
++            return;
++        }
+         vec2 PreScreen = PreClip.xy / PreClip.w;
+         motion = Position.xy - PreScreen;
+     }
+--- a/post/sgsr2_upscale.fsh
++++ b/post/sgsr2_upscale.fsh
+@@ -1,4 +1,5 @@
+-#version 320 es
++#version 450
++
+ 
+ //============================================================================================================
+ //
+@@ -22,11 +23,11 @@
+ layout(location = 0) out mediump vec4 Output;
+ layout(location = 0) in highp vec2 texCoord;
+ 
+-layout(set = 0, binding = 1) uniform mediump sampler2D PrevOutput;
+-layout(set = 0, binding = 2) uniform mediump sampler2D MotionDepthClipAlphaBuffer;
+-layout(set = 0, binding = 3) uniform mediump sampler2D InputColor;
+-
+-layout(std140, set = 0, binding = 0) uniform readonly Params
++uniform mediump sampler2D PrevOutput;
++uniform mediump sampler2D MotionDepthClipAlphaBuffer;
++uniform mediump sampler2D InputColor;
++
++layout(std140) uniform Params
+ {
+     highp vec4                 clipToPrevClip[4];
+     highp vec2                 renderSize;
+@@ -39,7 +40,13 @@
+     highp float                minLerpContribution;
+     highp float                reset;
+     uint                       bSameCamera;
++    highp mat4 skyClipToPrevious;
+ } params;
++
++// Defined edge replication: texelFetch is not covered by sampler clamp and otherwise reads out of bounds.
++vec4 sgsrColorFetch(sampler2D image, ivec2 pixel, int lod) {
++    return texelFetch(image,clamp(pixel,ivec2(0),textureSize(image,lod)-1),lod);
++}
+ 
+ void main()
+ {
+@@ -54,7 +61,7 @@
+ 
+     highp ivec2 InputPos = ivec2(Jitteruv * params.renderSize);
+ 
+-    highp vec3 mda = textureLod(MotionDepthClipAlphaBuffer, Jitteruv, 0.0).xyz;
++    highp vec4 mda = textureLod(MotionDepthClipAlphaBuffer, Jitteruv, 0.0);
+     highp vec2 Motion = mda.xy;
+ 
+     highp vec2 PrevUV;
+@@ -67,7 +74,7 @@
+ 
+     float depthfactor = mda.z;
+ 
+-    vec3 HistoryColor = textureLod(PrevOutput, PrevUV, 0.0).xyz;
++
+ 
+     /////upsample and compute box
+     vec4 Upsampledcw = vec4(0.0);
+@@ -88,7 +95,7 @@
+     vec2 srcpos_srcOutputPos = srcpos - Hruv * params.renderSize;  //srcOutputPos = Hruv * params.renderSize;
+     vec3 rectboxmin;
+     vec3 rectboxmax;
+-    vec3 topMid = texelFetch(InputColor, InputPos + ivec2(0, 1), 0).xyz;
++    vec3 topMid = sgsrColorFetch(InputColor, InputPos + ivec2(0, 1), 0).xyz;
+     {
+ 
+         vec3 samplecolor = topMid;
+@@ -105,7 +112,7 @@
+         rectboxvar += (samplecolor * wsample);
+         rectboxweight += boxweight;
+     }
+-    vec3 rightMid = texelFetch(InputColor, InputPos + ivec2(1, 0), 0).xyz;
++    vec3 rightMid = sgsrColorFetch(InputColor, InputPos + ivec2(1, 0), 0).xyz;
+     {
+ 
+         vec3 samplecolor = rightMid;
+@@ -122,7 +129,7 @@
+         rectboxvar += (samplecolor * wsample);
+         rectboxweight += boxweight;
+     }
+-    vec3 leftMid = texelFetch(InputColor, InputPos + ivec2(-1, 0) , 0).xyz;
++    vec3 leftMid = sgsrColorFetch(InputColor, InputPos + ivec2(-1, 0) , 0).xyz;
+     {
+ 
+         vec3 samplecolor = leftMid;
+@@ -139,7 +146,7 @@
+         rectboxvar += (samplecolor * wsample);
+         rectboxweight += boxweight;
+     }
+-    vec3 centerMid = texelFetch(InputColor, InputPos + ivec2(0, 0) , 0).xyz;
++    vec3 centerMid = sgsrColorFetch(InputColor, InputPos + ivec2(0, 0) , 0).xyz;
+     {
+ 
+         vec3 samplecolor = centerMid;
+@@ -156,7 +163,7 @@
+         rectboxvar += (samplecolor * wsample);
+         rectboxweight += boxweight;
+     }
+-    vec3 btmMid = texelFetch(InputColor, InputPos + ivec2(0, -1) , 0).xyz;
++    vec3 btmMid = sgsrColorFetch(InputColor, InputPos + ivec2(0, -1) , 0).xyz;
+     {
+ 
+         vec3 samplecolor = btmMid;
+@@ -178,7 +185,7 @@
+     if (false)  //maybe disable this for ultra performance, true could generate more realistic output
+     {
+         {
+-            vec3 topRight = texelFetch(InputColor, InputPos + ivec2(1, 1), 0).xyz;
++            vec3 topRight = sgsrColorFetch(InputColor, InputPos + ivec2(1, 1), 0).xyz;
+             vec3 samplecolor = topRight;
+             vec2 baseoffset = srcpos_srcOutputPos + vec2(1.0, 1.0);
+             float baseoffset_dot = dot(baseoffset, baseoffset);
+@@ -194,7 +201,7 @@
+             rectboxweight += boxweight;
+         }
+         {
+-            vec3 topLeft = texelFetch(InputColor, InputPos + ivec2(-1, 1), 0).xyz;
++            vec3 topLeft = sgsrColorFetch(InputColor, InputPos + ivec2(-1, 1), 0).xyz;
+             vec3 samplecolor = topLeft;
+             vec2 baseoffset = srcpos_srcOutputPos + vec2(-1.0, 1.0);
+             float baseoffset_dot = dot(baseoffset, baseoffset);
+@@ -210,7 +217,7 @@
+             rectboxweight += boxweight;
+         }
+         {
+-            vec3 btmRight = texelFetch(InputColor, InputPos + ivec2(1, -1) , 0).xyz;
++            vec3 btmRight = sgsrColorFetch(InputColor, InputPos + ivec2(1, -1) , 0).xyz;
+             vec3 samplecolor = btmRight;
+             vec2 baseoffset = srcpos_srcOutputPos + vec2(1.0, -1.0);
+             float baseoffset_dot = dot(baseoffset, baseoffset);
+@@ -227,7 +234,7 @@
+         }
+ 
+         {
+-            vec3 btmLeft = texelFetch(InputColor, InputPos + ivec2(-1, -1) , 0).xyz;
++            vec3 btmLeft = sgsrColorFetch(InputColor, InputPos + ivec2(-1, -1) , 0).xyz;
+             vec3 samplecolor = btmLeft;
+             vec2 baseoffset = srcpos_srcOutputPos + vec2(-1.0, -1.0);
+             float baseoffset_dot = dot(baseoffset, baseoffset);
+@@ -249,7 +256,17 @@
+     rectboxvar *= rectboxweight;
+     rectboxvar = sqrt(abs(rectboxvar - rectboxcenter * rectboxcenter));
+ 
+-    Upsampledcw.xyz =  clamp(Upsampledcw.xyz / Upsampledcw.w, rectboxmin-vec3(0.075), rectboxmax+vec3(0.075));
++    // Negative filter lobes can cancel. The positive-weight spatial mean stays in the sample box.
++    bool validKernel = Upsampledcw.w > 1e-4;
++    Upsampledcw.xyz = validKernel
++        ? clamp(Upsampledcw.xyz / Upsampledcw.w, rectboxmin-vec3(0.075), rectboxmax+vec3(0.075))
++        : clamp(rectboxcenter, rectboxmin, rectboxmax);
++    if (params.reset > 0.5 || mda.w > 0.0 || !validKernel) {
++        // Never even sample previous color on a camera cut or an invalid projection.
++        Output = vec4(Upsampledcw.xyz, 1.0);
++        return;
++    }
++    vec3 HistoryColor = textureLod(PrevOutput, PrevUV, 0.0).xyz;
+     Upsampledcw.w = Upsampledcw.w * (1.0f / 3.0f) ;
+ 
+     float baseupdate = 1.0f - depthfactor;
+@@ -277,9 +294,9 @@
+ 
+     ////blend color
+     float alphasum = max(EPSILON, basealpha + Upsampledcw.w);
+-    float alpha = clamp(Upsampledcw.w / alphasum + params.reset, 0.0, 1.0);
++    float alpha = clamp(Upsampledcw.w / alphasum, 0.0, 1.0);
+ 
+     Upsampledcw.xyz = mix(HistoryColor, Upsampledcw.xyz, alpha);
+ 
+-    Output = vec4(Upsampledcw.xyz, 0.0);
++    Output = vec4(Upsampledcw.xyz, 1.0);
+ }

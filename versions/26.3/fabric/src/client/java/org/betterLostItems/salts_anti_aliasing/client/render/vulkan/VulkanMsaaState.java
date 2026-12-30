@@ -4,8 +4,6 @@ import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.function.Supplier;
 
 /**
@@ -16,17 +14,12 @@ public final class VulkanMsaaState {
     private static final ThreadLocal<Boolean> SCENE_ALPHA_TO_COVERAGE =
             ThreadLocal.withInitial(() -> false);
     private static final ThreadLocal<Boolean> HAND_RENDERING = ThreadLocal.withInitial(() -> false);
-    private static final ThreadLocal<Integer> PIPELINE_SAMPLE_COUNT = ThreadLocal.withInitial(() -> 1);
-    private static final ThreadLocal<Boolean> PIPELINE_ALPHA_TO_COVERAGE =
-            ThreadLocal.withInitial(() -> false);
-    private static final ThreadLocal<Integer> RENDER_PASS_SAMPLE_COUNT = ThreadLocal.withInitial(() -> 1);
-
     private VulkanMsaaState() {
     }
 
     static <T> T withTextureSampleCount(int samples, Supplier<T> action) {
         int previousSamples = TEXTURE_SAMPLE_COUNT.get();
-        TEXTURE_SAMPLE_COUNT.set(sanitize(samples));
+        TEXTURE_SAMPLE_COUNT.set(Math.max(1, samples));
         try {
             return action.get();
         } finally {
@@ -67,70 +60,24 @@ public final class VulkanMsaaState {
 
     public static boolean currentHandRendering() { return HAND_RENDERING.get(); }
 
-    public static void beginRenderPass(RenderPassDescriptor descriptor) {
-        RENDER_PASS_SAMPLE_COUNT.set(sampleCount(descriptor));
-    }
-
-    public static void endRenderPass() {
-        RENDER_PASS_SAMPLE_COUNT.set(1);
-    }
-
-    public static int currentRenderPassSampleCount() {
-        return RENDER_PASS_SAMPLE_COUNT.get();
-    }
-
-    public static <T> T withPipelineSampleCount(int samples, Supplier<T> action) {
-        return withPipelineState(samples, false, action);
-    }
-
-    public static <T> T withPipelineState(
-            int samples,
-            boolean alphaToCoverage,
-            Supplier<T> action
-    ) {
-        int previousSamples = PIPELINE_SAMPLE_COUNT.get();
-        boolean previousAlphaToCoverage = PIPELINE_ALPHA_TO_COVERAGE.get();
-        PIPELINE_SAMPLE_COUNT.set(sanitize(samples));
-        PIPELINE_ALPHA_TO_COVERAGE.set(alphaToCoverage);
-        try {
-            return action.get();
-        } finally {
-            PIPELINE_SAMPLE_COUNT.set(previousSamples);
-            PIPELINE_ALPHA_TO_COVERAGE.set(previousAlphaToCoverage);
+    public static int passSamples(RenderPassDescriptor descriptor) {
+        int samples = 0;
+        var colors = descriptor.colorAttachments();
+        for (int i = 0; i < colors.size(); i++) {
+            var color = colors.get(i);
+            if (color != null && color.textureView() != null)
+                samples = mergeSamples(samples, sampleCount(color.textureView()));
         }
-    }
-
-    public static int pipelineSampleCount(int originalSamples) {
-        int samples = PIPELINE_SAMPLE_COUNT.get();
-        return samples > 1 ? samples : originalSamples;
-    }
-
-    public static boolean pipelineAlphaToCoverageEnabled() {
-        return PIPELINE_SAMPLE_COUNT.get() > 1 && PIPELINE_ALPHA_TO_COVERAGE.get();
-    }
-
-    private static int sanitize(int samples) {
+        var depth = descriptor.depthAttachment();
+        if (depth != null && depth.textureView() != null)
+            samples = mergeSamples(samples, sampleCount(depth.textureView()));
         return Math.max(1, samples);
     }
 
-    private static int sampleCount(RenderPassDescriptor descriptor) {
-        List<Integer> sampleCounts = new ArrayList<>();
-        for (RenderPassDescriptor.Attachment<?> attachment : descriptor.colorAttachments()) {
-            addSampleCount(sampleCounts, attachment);
-        }
-        addSampleCount(sampleCounts, descriptor.depthAttachment());
-        return VulkanMsaaCompatibility.commonAttachmentSampleCount(
-                sampleCounts.stream().mapToInt(Integer::intValue).toArray()
-        );
-    }
-
-    private static void addSampleCount(
-            List<Integer> sampleCounts,
-            RenderPassDescriptor.Attachment<?> attachment
-    ) {
-        if (attachment != null && attachment.textureView() != null) {
-            sampleCounts.add(sampleCount(attachment.textureView()));
-        }
+    static int mergeSamples(int previous, int next) {
+        if (previous != 0 && previous != next)
+            throw new IllegalStateException("Mixed render-pass samples: " + previous + " and " + next);
+        return next;
     }
 
     public static int sampleCount(GpuTextureView textureView) {

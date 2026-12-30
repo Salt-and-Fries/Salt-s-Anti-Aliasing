@@ -1,3 +1,65 @@
+diff --git a/ffx-api/src/ffx_provider.h b/ffx-api/src/ffx_provider.h
+index d501887..d0a1b66 100644
+--- a/ffx-api/src/ffx_provider.h
++++ b/ffx-api/src/ffx_provider.h
+@@ -58,7 +58,7 @@ struct Allocator
+     T* construct(Args&&... args)
+     {
+         void* addr = alloc(sizeof(T));
+-        return ::new(addr) T(std::forward<Args>(args)...);
++        return addr ? ::new(addr) T(std::forward<Args>(args)...) : nullptr;
+     }
+ };
+ 
+diff --git a/ffx-api/src/vk/ffx_provider_framegenerationswapchain_vk.cpp b/ffx-api/src/vk/ffx_provider_framegenerationswapchain_vk.cpp
+index 9239318..37d22b0 100644
+--- a/ffx-api/src/vk/ffx_provider_framegenerationswapchain_vk.cpp
++++ b/ffx-api/src/vk/ffx_provider_framegenerationswapchain_vk.cpp
+@@ -113,6 +113,10 @@ ffxReturnCode_t ffxProvider_FrameGenerationSwapChain_VK::CreateContext(ffxContex
+ {
+     if (auto desc = ffx::DynamicCast<ffxCreateContextDescFrameGenerationSwapChainVK>(header))
+     {
++        VERIFY(desc->swapchain, FFX_API_RETURN_ERROR_PARAMETER);
++        FfxSwapchainReplacementFunctions functions = {};
++        TRY2(ffxGetSwapchainReplacementFunctionsVK(desc->device, &functions));
++
+         InternalFgScContext* internal_context = alloc.construct<InternalFgScContext>();
+         VERIFY(internal_context, FFX_API_RETURN_ERROR_MEMORY);
+         internal_context->header.provider = this;
+@@ -141,11 +145,18 @@ ffxReturnCode_t ffxProvider_FrameGenerationSwapChain_VK::CreateContext(ffxContex
+         }
+ 
+         FfxSwapchain swapChain = ffxGetSwapchainVK(*desc->swapchain);
+-        TRY2(ffxReplaceSwapchainForFrameinterpolationVK(desc->gameQueue.queue, swapChain, &desc->createInfo, &internal_context->frameInterpolationInfo));
+-        internal_context->fiSwapChain = *desc->swapchain = ffxGetVKSwapchain(swapChain);
+-
+-        internal_context->replacementFunctions = {};
+-        TRY2(ffxGetSwapchainReplacementFunctionsVK(internal_context->frameInterpolationInfo.device, &internal_context->replacementFunctions));
++        const FfxErrorCode result = ffxReplaceSwapchainForFrameinterpolationVK(
++            desc->gameQueue.queue, swapChain, &desc->createInfo, &internal_context->frameInterpolationInfo);
++        // The backend can retire the old swapchain even when replacement fails.
++        *desc->swapchain = ffxGetVKSwapchain(swapChain);
++        if (result != FFX_OK)
++        {
++            internal_context->~InternalFgScContext();
++            alloc.dealloc(internal_context);
++            return result == FFX_ERROR_OUT_OF_MEMORY ? FFX_API_RETURN_ERROR_MEMORY : FFX_API_RETURN_ERROR_RUNTIME_ERROR;
++        }
++        internal_context->fiSwapChain = *desc->swapchain;
++        internal_context->replacementFunctions = functions;
+ 
+         *context = internal_context;
+         
+@@ -261,8 +272,7 @@ ffxReturnCode_t ffxProvider_FrameGenerationSwapChain_VK::Dispatch(ffxContext* co
+     InternalFgScContext* internal_context = reinterpret_cast<InternalFgScContext*>(*context);
+     if (auto desc = ffx::DynamicCast<ffxDispatchDescFrameGenerationSwapChainWaitForPresentsVK>(header))
+     {
+-        ffxWaitForPresents(internal_context->fiSwapChain);
+-        return FFX_API_RETURN_OK;
++        return ffxWaitForPresents(internal_context->fiSwapChain) == FFX_OK ? FFX_API_RETURN_OK : FFX_API_RETURN_ERROR;
+     }
+     else
+     {
 diff --git a/sdk/include/FidelityFX/gpu/fsr2/ffx_fsr2_callbacks_glsl.h b/sdk/include/FidelityFX/gpu/fsr2/ffx_fsr2_callbacks_glsl.h
 index 8d6964b..162dfcc 100644
 --- a/sdk/include/FidelityFX/gpu/fsr2/ffx_fsr2_callbacks_glsl.h
@@ -34,15 +96,144 @@ index d0cbf9d..c5bbbfc 100644
  void StoreLumaHistory(FfxInt32x2 iPxPos, FfxFloat32x4 fLumaHistory)
  {
 diff --git a/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK.cpp b/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK.cpp
-index 5c47b25..eb9e030 100644
+index 5c47b25..37cccd5 100644
 --- a/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK.cpp
 +++ b/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK.cpp
-@@ -760,13 +760,13 @@ FfxErrorCode ffxFrameInterpolationSwapchainGetGpuMemoryUsageVK(FfxSwapchain game
+@@ -22,6 +22,7 @@
+ 
+ #pragma once
+ 
++#include <new>
+ #include "FrameInterpolationSwapchainVK.h"
+ #include "FrameInterpolationSwapchainVK_UiComposition.h"
+ #include "FrameInterpolationSwapchainVK_DebugPacing.h"
+@@ -372,11 +373,15 @@ FrameInterpolationSwapChainVK* createFrameInterpolationSwapChain(const VkAllocat
+                                                 sizeof(FrameInterpolationSwapChainVK),
+                                                 std::alignment_of<FrameInterpolationSwapChainVK>::value,
+                                                 VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++        if (!pData)
++            return nullptr;
+         pSwapChainVK = new (pData) FrameInterpolationSwapChainVK();
+     }
+     else
+     {
+-        pSwapChainVK = new FrameInterpolationSwapChainVK();
++        pSwapChainVK = new (std::nothrow) FrameInterpolationSwapChainVK();
++        if (!pSwapChainVK)
++            return nullptr;
+         if (pAllocator != nullptr && pAllocator->pfnInternalAllocation != nullptr)
+         {
+             pAllocator->pfnInternalAllocation(
+@@ -516,7 +521,11 @@ VkResult vkCreateSwapchainFFX(VkDevice                           device,
+         return VK_ERROR_INITIALIZATION_FAILED;
+ 
+     FrameInterpolationSwapChainVK* pSwapChainVK = createFrameInterpolationSwapChain(pAllocator);
+-    VkResult result = pSwapChainVK->init(pCreateInfo, pFrameInterpolationInfo);
++    if (!pSwapChainVK)
++        return VK_ERROR_OUT_OF_HOST_MEMORY;
++    auto info = *pFrameInterpolationInfo;
++    info.pAllocator = pAllocator;
++    VkResult result = pSwapChainVK->init(pCreateInfo, &info);
+     if (result == VK_SUCCESS)
+     {
+         *pSwapchain = reinterpret_cast<VkSwapchainKHR>(pSwapChainVK);
+@@ -537,7 +546,7 @@ void vkDestroySwapchainFFX(VkDevice device, VkSwapchainKHR swapchain, const VkAl
+     {
+         FrameInterpolationSwapChainVK* pSwapChainVK = reinterpret_cast<FrameInterpolationSwapChainVK*>(swapchain);
+         pSwapChainVK->destroySwapchain(device, pAllocator);
+-        delete pSwapChainVK;
++        deleteFrameInterpolationSwapChain(pSwapChainVK, pAllocator);
+     }
+ }
+ 
+@@ -720,7 +729,9 @@ FfxErrorCode ffxReplaceSwapchainForFrameinterpolationVK(FfxCommandQueue
+     createInfo.oldSwapchain = gameSwapchain;
+ 
+     FrameInterpolationSwapChainVK* pSwapChainVK = createFrameInterpolationSwapChain(pAllocator);
+-    VkResult                       result       = pSwapChainVK->init(&createInfo, frameInterpolationInfo);
++    if (!pSwapChainVK)
++        return FFX_ERROR_OUT_OF_MEMORY;
++    VkResult result = pSwapChainVK->init(&createInfo, frameInterpolationInfo);
+     if (result != VK_SUCCESS)
+     {
+         pSwapChainVK->destroySwapchain(frameInterpolationInfo->device, pAllocator);
+@@ -729,7 +740,7 @@ FfxErrorCode ffxReplaceSwapchainForFrameinterpolationVK(FfxCommandQueue
+         status = FFX_ERROR_BACKEND_API_ERROR;
+     }
+ 
+-    // as per Vulkan documentation, oldSwapchain is retired - even if creation of the new swapchain fails.
++    // as per Vulkan documentation, oldSwapchain is retired -ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â°even if creation of the new swapchain fails.
+     vkDestroySwapchainKHR(frameInterpolationInfo->device, gameSwapchain, pAllocator);
+ 
+     gameSwapChain = reinterpret_cast<VkSwapchainKHR>(pSwapChainVK);
+@@ -741,9 +752,7 @@ FfxErrorCode ffxWaitForPresents(FfxSwapchain gameSwapChain)
+ {
+     FrameInterpolationSwapChainVK* frameinterpolationSwapchain = reinterpret_cast<FrameInterpolationSwapChainVK*>(gameSwapChain);
+ 
+-    frameinterpolationSwapchain->waitForPresents();
+-
+-    return FFX_OK;
++    return frameinterpolationSwapchain->waitForPresents() ? FFX_OK : FFX_ERROR_BACKEND_API_ERROR;
+ }
+ 
+ FfxErrorCode ffxFrameInterpolationSwapchainGetGpuMemoryUsageVK(FfxSwapchain gameSwapChain, FfxEffectMemoryUsage* vramUsage)
+@@ -760,13 +769,64 @@ FfxErrorCode ffxFrameInterpolationSwapchainGetGpuMemoryUsageVK(FfxSwapchain game
  //////////////////////////////////////////////
  /// Present
  //////////////////////////////////////////////
 -VkResult presentToSwapChain(FrameinterpolationPresentInfo* pPresenter, uint32_t imageIndex, uint32_t semaphoreIndex = 0)
-+VkResult presentToSwapChain(FrameinterpolationPresentInfo* pPresenter, uint32_t imageIndex)
++// An unsuccessful submission can strand an image or ownership transfer. Stop
++// publishing work, wake the producer and join both workers before draining.
++VkResult FrameinterpolationPresentInfo::failSubmission(VkResult error)
++{
++    VkResult first = VK_SUCCESS;
++    submissionError.compare_exchange_strong(first, error);
++    shutdown = true;
++    EnterCriticalSection(&scheduledFrameCriticalSection);
++    WakeAllConditionVariable(&ticketChanged);
++    LeaveCriticalSection(&scheduledFrameCriticalSection);
++    SetEvent(interpolationEvent);
++    SetEvent(presentEvent);
++    return submissionError.load();
++}
++
++void FrameinterpolationPresentInfo::publishPresent(uint64_t ticket, bool complete)
++{
++    EnterCriticalSection(&scheduledFrameCriticalSection);
++    (complete ? lastCompletedPresentIndex : lastPresentSemaphoreValue).store(ticket);
++    WakeAllConditionVariable(&ticketChanged);
++    LeaveCriticalSection(&scheduledFrameCriticalSection);
++}
++
++bool FrameinterpolationPresentInfo::awaitSubmission(uint64_t ticket, bool complete)
++{
++    const auto& counter = complete ? lastCompletedPresentIndex : lastPresentSemaphoreValue;
++    if (counter.load() < ticket)
++    {
++        EnterCriticalSection(&scheduledFrameCriticalSection);
++        while (counter.load() < ticket && submissionError.load() == VK_SUCCESS)
++            SleepConditionVariableCS(&ticketChanged, &scheduledFrameCriticalSection, INFINITE);
++        LeaveCriticalSection(&scheduledFrameCriticalSection);
++    }
++    return submissionError.load() == VK_SUCCESS;
++}
++
++// Keep the first WSI error until the game sees it. A subsequent suboptimal
++// frame cannot turn a failed presentation into an accepted one.
++bool recordPresentResult(FrameinterpolationPresentInfo* presenter, VkResult result)
++{
++    if (result < 0 && result != VK_ERROR_OUT_OF_DATE_KHR)
++    {
++        presenter->failSubmission(result);
++        return false;
++    }
++    VkResult previous = presenter->lastPresentResult.load();
++    while (result != VK_SUCCESS && (previous == VK_SUCCESS || (previous > 0 && result < 0)) &&
++           !presenter->lastPresentResult.compare_exchange_weak(previous, result)) {}
++    return true;
++}
++
++VkResult presentToSwapChain(FrameinterpolationPresentInfo* pPresenter, uint32_t imageIndex, bool generated = false)
  {
      VkPresentInfoKHR presentInfoKHR   = {};
      presentInfoKHR.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -53,7 +244,98 @@ index 5c47b25..eb9e030 100644
      presentInfoKHR.swapchainCount     = 1;
      presentInfoKHR.pSwapchains        = &pPresenter->realSwapchain;
      presentInfoKHR.pImageIndices      = &imageIndex;
-@@ -980,7 +980,6 @@ DWORD WINAPI copyAndPresent_presenterThread(LPVOID pParam)
+@@ -774,9 +834,14 @@ VkResult presentToSwapChain(FrameinterpolationPresentInfo* pPresenter, uint32_t
+ 
+     EnterCriticalSection(&pPresenter->swapchainCriticalSection);
+     VkResult res = vkQueuePresentKHR(pPresenter->presentQueue.queue, &presentInfoKHR);
++    ++pPresenter->presentAttempts;
++    if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)
++    {
++        ++pPresenter->acceptedPresents;
++        if (generated)
++            ++pPresenter->generatedPresents;
++    }
+     LeaveCriticalSection(&pPresenter->swapchainCriticalSection);
+-
+-    ++(pPresenter->realPresentCount);
+     return res;
+ }
+ 
+@@ -796,8 +861,11 @@ VkResult compositeSwapChainFrame(FrameinterpolationPresentInfo* pPresenter,
+ 
+     if (pPacingEntry->drawDebugPacingLines)
+     {
+-        auto            compositeCommandList   = pPresenter->commandPool.get(pPresenter->device, compositionQueue, "compositeCommandList");
+-        VkCommandBuffer compositeCommandBuffer = compositeCommandList->reset();
++        VkCommands* compositeCommandList;
++        VkCommandBuffer compositeCommandBuffer;
++        const VkResult beginResult = pPresenter->commandPool.begin(pPresenter->device, compositionQueue, "compositeCommandList", compositeCommandList, compositeCommandBuffer);
++        if (beginResult != VK_SUCCESS)
++            return beginResult;
+ 
+         FfxPresentCallbackDescription desc{};
+         desc.commandList         = ffxGetCommandListVK(compositeCommandBuffer);
+@@ -813,16 +881,25 @@ VkResult compositeSwapChainFrame(FrameinterpolationPresentInfo* pPresenter,
+         FfxDebugPacingContext debugPacingContext;
+         debugPacingContext.physicalDevice = pPresenter->physicalDevice;
+ 
+-        ffxFrameInterpolationDebugPacing(&desc, &debugPacingContext);
++        if (ffxFrameInterpolationDebugPacing(&desc, &debugPacingContext) != FFX_OK)
++        {
++            compositeCommandList->drop();
++            return VK_ERROR_INITIALIZATION_FAILED;
++        }
+ 
+         SubmissionSemaphores toSignalDummy;
+-        compositeCommandList->execute(semaphoresToWait, toSignalDummy);
++        const VkResult res = compositeCommandList->execute(semaphoresToWait, toSignalDummy);
++        if (res != VK_SUCCESS)
++            return res;
+     }
+ 
+     if (pPacingEntry->presentCallback)
+     {
+-        auto compositeCommandList = pPresenter->commandPool.get(pPresenter->device, compositionQueue, "compositeCommandList");
+-        VkCommandBuffer compositeCommandBuffer = compositeCommandList->reset();
++        VkCommands* compositeCommandList;
++        VkCommandBuffer compositeCommandBuffer;
++        const VkResult beginResult = pPresenter->commandPool.begin(pPresenter->device, compositionQueue, "compositeCommandList", compositeCommandList, compositeCommandBuffer);
++        if (beginResult != VK_SUCCESS)
++            return beginResult;
+ 
+         FfxPresentCallbackDescription desc{};
+         desc.commandList           = ffxGetCommandListVK(compositeCommandBuffer);
+@@ -891,7 +968,11 @@ VkResult compositeSwapChainFrame(FrameinterpolationPresentInfo* pPresenter,
+ 
+         preCallbackBarriers.record(compositeCommandBuffer);
+ 
+-        pPacingEntry->presentCallback(&desc, pPacingEntry->presentCallbackContext);
++        if (pPacingEntry->presentCallback(&desc, pPacingEntry->presentCallbackContext) != FFX_OK)
++        {
++            compositeCommandList->drop();
++            return VK_ERROR_INITIALIZATION_FAILED;
++        }
+ 
+         if (pPresenter->compositionMode == FGSwapchainCompositionMode::eComposeOnGameQueue)
+         {
+@@ -959,13 +1040,9 @@ DWORD WINAPI copyAndPresent_presenterThread(LPVOID pParam)
+ 
+                 if (entry.numFramesToPresent > 0)
+                 {
+-                    // we might have dropped entries so have to update here, otherwise we might deadlock
+-                    // we need to track the latest signaled value to avoid validation warnings
+-                    if (presenter->lastPresentSemaphoreValue != entry.numFramesSentForPresentationBase)
+-                    {
+-                        presenter->presentQueue.submit(VK_NULL_HANDLE, presenter->presentSemaphore, entry.numFramesSentForPresentationBase);
+-                        presenter->lastPresentSemaphoreValue = entry.numFramesSentForPresentationBase;
+-                    }
++                    // Only hand the single scheduling slot back after taking a
++                    // private copy. The producer may now overlap our presentation.
++                    SetEvent(presenter->interpolationEvent);
+ 
+                     for (uint32_t frameType = 0; frameType < PacingData::FrameType::Count; frameType++)
+                     {
+@@ -980,7 +1057,6 @@ DWORD WINAPI copyAndPresent_presenterThread(LPVOID pParam)
                              SubmissionSemaphores toSignal;
                              SubmissionSemaphores toWait;
                              toWait.add(presenter->compositionSemaphore, frameInfo.presentIndex);  // composition to finish
@@ -61,32 +343,99 @@ index 5c47b25..eb9e030 100644
  
                              // no image was acquired, just skip everything and signal the appropriate semaphores
  
-@@ -1001,6 +1000,7 @@ DWORD WINAPI copyAndPresent_presenterThread(LPVOID pParam)
+@@ -996,15 +1072,21 @@ DWORD WINAPI copyAndPresent_presenterThread(LPVOID pParam)
+                             {
+                                 // no need to signal twice
+                                 toSignal.add(presenter->presentSemaphore, frameInfo.presentIndex);
+-                                presenter->lastPresentSemaphoreValue = frameInfo.presentIndex;
+                             }
  
                              if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)
                              {
 +                                toSignal.add(presenter->frameRenderedSemaphores[imageIndex]);
                                  toWait.add(imageAvailableSemaphore);  // swapchain image to be available
  
-                                 auto presentCommandList = presenter->commandPool.get(presenter->device, presenter->presentQueue, "presentCommandList");
-@@ -1051,7 +1051,7 @@ DWORD WINAPI copyAndPresent_presenterThread(LPVOID pParam)
+-                                auto presentCommandList = presenter->commandPool.get(presenter->device, presenter->presentQueue, "presentCommandList");
+-                                VkCommandBuffer presentCommandBuffer = presentCommandList->reset();
++                                VkCommands* presentCommandList;
++                                VkCommandBuffer presentCommandBuffer;
++                                const VkResult beginResult = presenter->commandPool.begin(presenter->device, presenter->presentQueue, "presentCommandList", presentCommandList, presentCommandBuffer);
++                                if (beginResult != VK_SUCCESS)
++                                {
++                                    presenter->failSubmission(beginResult);
++                                    return 0;
++                                }
+ 
+                                 ImageBarrierHelper preCopyBarriers;
+ 
+@@ -1046,29 +1128,41 @@ DWORD WINAPI copyAndPresent_presenterThread(LPVOID pParam)
+ 
+                                 postCopyBarriers.record(presentCommandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+ 
+-                                res = presentCommandList->execute(toWait, toSignal);
++                                const VkResult submitResult = presentCommandList->execute(toWait, toSignal);
++                                if (submitResult != VK_SUCCESS)
++                                {
++                                    presenter->failSubmission(submitResult);
++                                    return 0;
++                                }
++                                presenter->publishPresent(frameInfo.presentIndex);
+ 
                                  waitForPerformanceCount(previousPresentQpc + frameInfo.presentQpcDelta);
                                  QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&previousPresentQpc));
  
 -                                res = presentToSwapChain(presenter, imageIndex, imageIndex);
-+                                res = presentToSwapChain(presenter, imageIndex);
-                                 // VK_SUBOPTIMAL_KHR & VK_ERROR_OUT_OF_DATE_KHR: the swapchain has been recreated
-                                 FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR || res == VK_ERROR_OUT_OF_DATE_KHR,
-                                                           "presentToSwapChain failed with error %d",
-@@ -1069,6 +1069,7 @@ DWORD WINAPI copyAndPresent_presenterThread(LPVOID pParam)
+-                                // VK_SUBOPTIMAL_KHR & VK_ERROR_OUT_OF_DATE_KHR: the swapchain has been recreated
+-                                FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR || res == VK_ERROR_OUT_OF_DATE_KHR,
+-                                                          "presentToSwapChain failed with error %d",
+-                                                          res);
++                                const VkResult presentResult = presentToSwapChain(presenter, imageIndex, frameType != PacingData::FrameType::Real);
++                                if (presentResult != VK_SUCCESS)
++                                    res = presentResult;
+                             }
+                             else
+                             {
+                                 // no image has been acquired, just wait on and signal the semaphores
+-                                presenter->presentQueue.submit(VK_NULL_HANDLE, toWait, toSignal);
++                                const VkResult submitResult = presenter->presentQueue.submit(VK_NULL_HANDLE, toWait, toSignal);
++                                if (submitResult != VK_SUCCESS)
++                                {
++                                    presenter->failSubmission(submitResult);
++                                    return 0;
++                                }
++                                presenter->publishPresent(frameInfo.presentIndex);
+                             }
+ 
+                             // store result to send it back to next queuePresent call
+-                            presenter->lastPresentResult.store(res);
++                            if (!recordPresentResult(presenter, res))
++                                return 0;
+                         }
                      }
  
                      numFramesSentForPresentation = entry.numFramesSentForPresentationBase + entry.numFramesToPresent;
-+                    presenter->lastCompletedPresentIndex.store(numFramesSentForPresentation, std::memory_order_release);
++                    presenter->publishPresent(numFramesSentForPresentation, true);
                  }
              }
          }
-@@ -1123,7 +1124,6 @@ DWORD WINAPI composeAndPresent_presenterThread(LPVOID pParam)
+@@ -1104,13 +1198,9 @@ DWORD WINAPI composeAndPresent_presenterThread(LPVOID pParam)
+ 
+                 if (entry.numFramesToPresent > 0)
+                 {
+-                    // we might have dropped entries so have to update here, otherwise we might deadlock
+-                    // we need to track the latest signaled value to avoid validation warnings
+-                    if (presenter->lastPresentSemaphoreValue != entry.numFramesSentForPresentationBase)
+-                    {
+-                        presenter->presentQueue.submit(VK_NULL_HANDLE, presenter->presentSemaphore, entry.numFramesSentForPresentationBase);
+-                        presenter->lastPresentSemaphoreValue = entry.numFramesSentForPresentationBase;
+-                    }
++                    // Only hand the single scheduling slot back after taking a
++                    // private copy. The producer may now overlap our presentation.
++                    SetEvent(presenter->interpolationEvent);
+ 
+                     SubmissionSemaphores toWait;
+                     toWait.add(presenter->gameSemaphore, entry.gameSemaphoreValue);
+@@ -1123,7 +1213,6 @@ DWORD WINAPI composeAndPresent_presenterThread(LPVOID pParam)
                          if (frameInfo.doPresent)
                          {
                              SubmissionSemaphores toSignal;
@@ -94,23 +443,192 @@ index 5c47b25..eb9e030 100644
  
                              // signal replacement buffer availability
                              // this is the last present of this entry
-@@ -1148,6 +1148,7 @@ DWORD WINAPI composeAndPresent_presenterThread(LPVOID pParam)
+@@ -1137,7 +1226,6 @@ DWORD WINAPI composeAndPresent_presenterThread(LPVOID pParam)
+                             {
+                                 // no need to signal twice
+                                 toSignal.add(presenter->presentSemaphore, frameInfo.presentIndex);
+-                                presenter->lastPresentSemaphoreValue = frameInfo.presentIndex;
+                             }
+ 
+                             // get the swapchain image
+@@ -1148,9 +1236,10 @@ DWORD WINAPI composeAndPresent_presenterThread(LPVOID pParam)
  
                              if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)
                              {
 +                                toSignal.add(presenter->frameRenderedSemaphores[realSwapchainImageIndex]);
                                  toWait.add(acquireSemaphore);
  
-                                 res = compositeSwapChainFrame(presenter,
-@@ -1188,6 +1189,7 @@ DWORD WINAPI composeAndPresent_presenterThread(LPVOID pParam)
+-                                res = compositeSwapChainFrame(presenter,
++                                const VkResult submitResult = compositeSwapChainFrame(presenter,
+                                                               &entry,
+                                                               (PacingData::FrameType)frameType,
+                                                               realSwapchainImageIndex,
+@@ -1158,36 +1247,42 @@ DWORD WINAPI composeAndPresent_presenterThread(LPVOID pParam)
+                                                               toWait,
+                                                               toSignal,
+                                                               uiSurfaceTransfered);
+-                                FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "compositeSwapChainFrame failed with error %d", res);
++                                if (submitResult != VK_SUCCESS)
++                                {
++                                    presenter->failSubmission(submitResult);
++                                    return 0;
++                                }
++                                presenter->publishPresent(frameInfo.presentIndex);
+ 
+                                 waitForPerformanceCount(previousPresentQpc + frameInfo.presentQpcDelta);
+                                 QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&previousPresentQpc));
+ 
+-                                res = presentToSwapChain(presenter, realSwapchainImageIndex);
+-                                // VK_SUBOPTIMAL_KHR & VK_ERROR_OUT_OF_DATE_KHR: the swapchain has been recreated
+-                                FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR || res == VK_ERROR_OUT_OF_DATE_KHR,
+-                                                          "presentToSwapChain failed with error %d",
+-                                                          res);
++                                const VkResult presentResult = presentToSwapChain(presenter, realSwapchainImageIndex, frameType != PacingData::FrameType::Real);
++                                if (presentResult != VK_SUCCESS)
++                                    res = presentResult;
+                             }
+                             else
+                             {
+                                 // no image has been acquired, just wait on and signal the semaphores
+                                 // just signal the composition semaphore as if composition has been executed
++                                toWait.add(presenter->interpolationSemaphore, frameInfo.interpolationCompletedSemaphoreValue);
+                                 toSignal.add(presenter->compositionSemaphore, frameInfo.presentIndex);
+-                                presenter->presentQueue.submit(VK_NULL_HANDLE, toWait, toSignal);
++                                const VkResult submitResult = presenter->presentQueue.submit(VK_NULL_HANDLE, toWait, toSignal);
++                                if (submitResult != VK_SUCCESS)
++                                {
++                                    presenter->failSubmission(submitResult);
++                                    return 0;
++                                }
++                                presenter->publishPresent(frameInfo.presentIndex);
+                             }
+                             // store result to send it back to next queuePresent call
+-                            presenter->lastPresentResult.store(res);
++                            if (!recordPresentResult(presenter, res))
++                                return 0;
+                         }
                      }
  
+-                    // if no frame was presented, we still need to update the semaphore
+-                    if (toWait.count > 0)
+-                    {
+-                        presenter->presentQueue.submit(VK_NULL_HANDLE, toWait, SubmissionSemaphores());
+-                    }
+-
                      numFramesSentForPresentation = entry.numFramesSentForPresentationBase + entry.numFramesToPresent;
-+                    presenter->lastCompletedPresentIndex.store(numFramesSentForPresentation, std::memory_order_release);
++                    presenter->publishPresent(numFramesSentForPresentation, true);
                  }
              }
          }
-@@ -1481,12 +1483,7 @@ VkResult FrameInterpolationSwapChainVK::init(const VkSwapchainCreateInfoKHR* pCr
+@@ -1214,7 +1309,8 @@ DWORD WINAPI interpolationThread(LPVOID param)
+             presenterThreadHandle = CreateThread(nullptr, 0, copyAndPresent_presenterThread, param, 0, nullptr);
+         }
+         
+-        FFX_ASSERT(presenterThreadHandle != NULL);
++        if (!presenterThreadHandle)
++            presenter->failSubmission(VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
+         if (presenterThreadHandle != 0)
+         {
+@@ -1237,10 +1333,14 @@ DWORD WINAPI interpolationThread(LPVOID param)
+ 
+                     LeaveCriticalSection(&presenter->scheduledFrameCriticalSection);
+ 
+-                    waitForSemaphoreValue(presenter->device,
+-                                          presenter->interpolationSemaphore,
+-                                          entry.frames[PacingData::FrameType::Interpolated_1].interpolationCompletedSemaphoreValue);
+-                    SetEvent(presenter->interpolationEvent); // unlocks the queuePresent method
++                    const auto& first = entry.frames[entry.frames[PacingData::FrameType::Interpolated_1].doPresent
++                        ? PacingData::FrameType::Interpolated_1 : PacingData::FrameType::Real];
++                    if (!waitForSemaphoreValue(presenter->device, presenter->interpolationSemaphore,
++                                               first.interpolationCompletedSemaphoreValue))
++                    {
++                        presenter->failSubmission(VK_ERROR_DEVICE_LOST);
++                        break;
++                    }
+ 
+                     int64_t currentQpc = 0;
+                     QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&currentQpc));
+@@ -1293,6 +1393,10 @@ DWORD WINAPI interpolationThread(LPVOID param)
+ 
+ FrameInterpolationSwapChainVK::FrameInterpolationSwapChainVK()
+ {
++    InitializeCriticalSection(&criticalSection);
++    InitializeCriticalSection(&criticalSectionUpdateConfig);
++    InitializeCriticalSection(&presentInfo.scheduledFrameCriticalSection);
++    InitializeCriticalSection(&presentInfo.swapchainCriticalSection);
+     for (uint32_t i = 0; i < FFX_FRAME_INTERPOLATION_SWAP_CHAIN_MAX_BUFFER_COUNT; ++i)
+     {
+         presentInfo.realSwapchainImages[i]     = VK_NULL_HANDLE;
+@@ -1306,6 +1410,10 @@ FrameInterpolationSwapChainVK::FrameInterpolationSwapChainVK()
+ 
+ FrameInterpolationSwapChainVK::~FrameInterpolationSwapChainVK()
+ {
++    DeleteCriticalSection(&criticalSection);
++    DeleteCriticalSection(&criticalSectionUpdateConfig);
++    DeleteCriticalSection(&presentInfo.scheduledFrameCriticalSection);
++    DeleteCriticalSection(&presentInfo.swapchainCriticalSection);
+ }
+ 
+ VkResult FrameInterpolationSwapChainVK::acquireNextImage(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, VkSemaphore semaphore, VkFence fence, uint32_t* pImageIndex)
+@@ -1318,6 +1426,12 @@ VkResult FrameInterpolationSwapChainVK::acquireNextImage(VkDevice device, VkSwap
+ 
+     EnterCriticalSection(&criticalSection);
+ 
++    if (presentInfo.submissionError != VK_SUCCESS)
++    {
++        LeaveCriticalSection(&criticalSection);
++        return presentInfo.submissionError;
++    }
++
+     *pImageIndex = (uint32_t)(acquiredCount % gameBufferCount);
+ 
+     if (replacementSwapBuffers[*pImageIndex].image == VK_NULL_HANDLE)
+@@ -1336,6 +1450,11 @@ VkResult FrameInterpolationSwapChainVK::acquireNextImage(VkDevice device, VkSwap
+     SubmissionSemaphores toWait;
+     SubmissionSemaphores toSignal;
+ 
++    if (!presentInfo.awaitSubmission(replacementSwapBuffers[*pImageIndex].availabilitySemaphoreValue))
++    {
++        LeaveCriticalSection(&criticalSection);
++        return presentInfo.submissionError.load();
++    }
+     toWait.add(presentInfo.replacementBufferSemaphore, replacementSwapBuffers[*pImageIndex].availabilitySemaphoreValue);
+ 
+     if (semaphore != VK_NULL_HANDLE)
+@@ -1343,7 +1462,8 @@ VkResult FrameInterpolationSwapChainVK::acquireNextImage(VkDevice device, VkSwap
+ 
+     VkResult res = imageAcquireQueue.submit(VK_NULL_HANDLE, toWait, toSignal, fence);
+ 
+-    ++acquiredCount;
++    if (res == VK_SUCCESS)
++        ++acquiredCount;
+ 
+     LeaveCriticalSection(&criticalSection);
+ 
+@@ -1445,8 +1565,8 @@ VkResult FrameInterpolationSwapChainVK::init(const VkSwapchainCreateInfoKHR* pCr
+     semaphoreCreateInfo.pNext                 = &semaphoreTypeCreateInfo;
+     semaphoreCreateInfo.flags                 = 0;
+ 
+-    auto createSemaphore = [device, &semaphoreCreateInfo, &debugNameSetter](
+-                               VkSemaphore& semaphore, const char* name, const VkAllocationCallbacks* pAllocator = nullptr) {
++    auto createSemaphore = [device, &semaphoreCreateInfo, &debugNameSetter, pAllocator](
++                               VkSemaphore& semaphore, const char* name) {
+         VkResult res = vkCreateSemaphore(device, &semaphoreCreateInfo, pAllocator, &semaphore);
+ 
+         if (res == VK_SUCCESS)
+@@ -1455,8 +1575,8 @@ VkResult FrameInterpolationSwapChainVK::init(const VkSwapchainCreateInfoKHR* pCr
+         return res;
+     };
+ 
+-    auto createSemaphoreFormat = [device, &semaphoreCreateInfo, &debugNameSetter](
+-                                     VkSemaphore& semaphore, const char* name, uint32_t i, const VkAllocationCallbacks* pAllocator = nullptr) {
++    auto createSemaphoreFormat = [device, &semaphoreCreateInfo, &debugNameSetter, pAllocator](
++                                     VkSemaphore& semaphore, const char* name, uint32_t i) {
+         VkResult res = vkCreateSemaphore(device, &semaphoreCreateInfo, pAllocator, &semaphore);
+ 
+         if (res == VK_SUCCESS)
+@@ -1481,12 +1601,7 @@ VkResult FrameInterpolationSwapChainVK::init(const VkSwapchainCreateInfoKHR* pCr
      // create non-timeline semaphores
      semaphoreCreateInfo.pNext = nullptr;
  
@@ -124,71 +642,862 @@ index 5c47b25..eb9e030 100644
      for (uint32_t i = 0; i < FFX_FRAME_INTERPOLATION_SWAP_CHAIN_MAX_ACQUIRE_SEMAPHORE_COUNT; ++i)
      {
          res = createSemaphoreFormat(presentInfo.acquireSemaphores[i], "AMD FSR AcquireSemaphore %d", i);
-@@ -1727,6 +1724,11 @@ void FrameInterpolationSwapChainVK::destroySwapchain(VkDevice device, const VkAl
+@@ -1581,14 +1696,12 @@ VkResult FrameInterpolationSwapChainVK::init(const VkSwapchainCreateInfoKHR* pCr
+             return VK_ERROR_INITIALIZATION_FAILED;
+     }
+ 
+-    InitializeCriticalSection(&criticalSection);
+-    InitializeCriticalSection(&criticalSectionUpdateConfig);
+-    InitializeCriticalSection(&presentInfo.scheduledFrameCriticalSection);
+-    InitializeCriticalSection(&presentInfo.swapchainCriticalSection);
+-
+-    presentInfo.presentEvent       = CreateEvent(NULL, FALSE, FALSE, TEXT("PresentEvent"));
+-    presentInfo.interpolationEvent = CreateEvent(NULL, FALSE, TRUE, TEXT("InterpolationEvent"));
+-    presentInfo.pacerEvent         = CreateEvent(NULL, FALSE, FALSE, TEXT("PacerEvent"));
++    // Auto-reset signals must be private to this proxy, even across game processes.
++    presentInfo.presentEvent       = CreateEvent(nullptr, FALSE, FALSE, nullptr);
++    presentInfo.interpolationEvent = CreateEvent(nullptr, FALSE, TRUE, nullptr);
++    presentInfo.pacerEvent         = CreateEvent(nullptr, FALSE, FALSE, nullptr);
++    if (!presentInfo.presentEvent || !presentInfo.interpolationEvent || !presentInfo.pacerEvent)
++        return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
+     // create the real swapchain
+     SwapchainCreationInfo realSwapchainCreateInfo;
+@@ -1718,7 +1831,11 @@ VkResult FrameInterpolationSwapChainVK::init(const VkSwapchainCreateInfoKHR* pCr
+ 
+ void FrameInterpolationSwapChainVK::destroySwapchain(VkDevice device, const VkAllocationCallbacks* pAllocator)
+ {
+-    // Wait for all operations to be finished
++    if (!presentInfo.device)
++        return;
++
++    // Registered lists have reserved a pool slot even when the frame aborts.
++    discardOutstandingInterpolationCommandLists();
+     waitForPresents();
+     killPresenterThread();
+ 
+@@ -1727,6 +1844,14 @@ void FrameInterpolationSwapChainVK::destroySwapchain(VkDevice device, const VkAl
      if (device == VK_NULL_HANDLE)
          return;
  
 +    // These SDK caches otherwise outlive the final proxy and leak into vkDestroyDevice.
 +    // Presenter threads and their queues have already been drained above.
-+    releaseUiCompositionForDevice(device, pAllocator);
-+    releaseDebugPacingForDevice(device, pAllocator);
++    if (presentInfo.realSwapchain)
++    {
++        releaseUiCompositionForDevice(device, pAllocator);
++        releaseDebugPacingForDevice(device, pAllocator);
++    }
 +
      auto destroySemaphore = [device, pAllocator](VkSemaphore& semaphore) {
          vkDestroySemaphore(device, semaphore, pAllocator);
          semaphore = VK_NULL_HANDLE;
-@@ -1920,6 +1922,11 @@ bool FrameInterpolationSwapChainVK::waitForPresents()
+@@ -1751,11 +1876,6 @@ void FrameInterpolationSwapChainVK::destroySwapchain(VkDevice device, const VkAl
+     presentInfo.presentQueue.reset();
  
-     FFX_ASSERT(waitRes);
+     // delete win32 objects
+-    DeleteCriticalSection(&criticalSection);
+-    DeleteCriticalSection(&criticalSectionUpdateConfig);
+-    DeleteCriticalSection(&presentInfo.scheduledFrameCriticalSection);
+-    DeleteCriticalSection(&presentInfo.swapchainCriticalSection);
+-
+     SafeCloseHandle(presentInfo.presentEvent);
+     SafeCloseHandle(presentInfo.interpolationEvent);
+     SafeCloseHandle(presentInfo.pacerEvent);
+@@ -1909,16 +2029,16 @@ void FrameInterpolationSwapChainVK::setFrameGenerationConfig(FfxFrameGenerationC
  
-+    // The present timeline is signaled before the presenter calls vkQueuePresentKHR.
-+    // Wait for that host call to return before touching its externally synchronized queue.
-+    while (presentInfo.lastCompletedPresentIndex.load(std::memory_order_acquire) < presentInfo.lastScheduledPresentIndex)
-+        SwitchToThread();
-+
+ bool FrameInterpolationSwapChainVK::waitForPresents()
+ {
+-    // wait for interpolation to finish
+-    bool waitRes = waitForSemaphoreValue(presentInfo.device, presentInfo.gameSemaphore, gameSemaphoreValue, UINT64_MAX, presentInfo.waitCallback);
+-    waitRes &= waitForSemaphoreValue(presentInfo.device, presentInfo.interpolationSemaphore, interpolationSemaphoreValue, UINT64_MAX, presentInfo.waitCallback);
++    // Wait for host completion first. A scheduled ticket is only guaranteed
++    // after a successful worker submit. A failed worker may have queued part
++    // of an entry, so join it and drain only the signals actually submitted.
++    if (!presentInfo.awaitSubmission(presentInfo.lastScheduledPresentIndex, true))
++        killPresenterThread();
+ 
+-    if (framesSentForPresentation > 0)
+-    {
+-        waitRes &= waitForSemaphoreValue(presentInfo.device, presentInfo.presentSemaphore, framesSentForPresentation, UINT64_MAX, presentInfo.waitCallback);
+-    }
+-
+-    FFX_ASSERT(waitRes);
++    if (!waitForSemaphoreValue(presentInfo.device, presentInfo.gameSemaphore, gameSemaphoreValue, UINT64_MAX, presentInfo.waitCallback) ||
++        !waitForSemaphoreValue(presentInfo.device, presentInfo.interpolationSemaphore, interpolationSemaphoreValue, UINT64_MAX, presentInfo.waitCallback) ||
++        !waitForSemaphoreValue(presentInfo.device, presentInfo.presentSemaphore, presentInfo.lastPresentSemaphoreValue.load(), UINT64_MAX, presentInfo.waitCallback))
++        return false;
+ 
      // wait for queue idle too, to make sure all the semaphores are signaled
      VkResult res = VK_SUCCESS; 
-     if (res == VK_SUCCESS && presentInfo.asyncComputeQueue.queue != VK_NULL_HANDLE)
-@@ -2233,6 +2240,8 @@ VkResult FrameInterpolationSwapChainVK::presentInterpolated(const VkPresentInfoK
+@@ -1931,7 +2051,7 @@ bool FrameInterpolationSwapChainVK::waitForPresents()
+     if (res == VK_SUCCESS && imageAcquireQueue.queue != VK_NULL_HANDLE)
+         res = vkQueueWaitIdle(imageAcquireQueue.queue);
+ 
+-    if (framesSentForPresentation > 0)
++    if (presentInfo.lastPresentSemaphoreValue.load() > 0)
+     {
+         if (res == VK_SUCCESS)
+             res = vkDeviceWaitIdle(presentInfo.device);
+@@ -1948,7 +2068,7 @@ FfxResource FrameInterpolationSwapChainVK::interpolationOutput(int index)
+     return ffxGetResourceVK(interpolationOutputs[index].image, interpolateDesc, nullptr, FFX_RESOURCE_STATE_UNORDERED_ACCESS);
+ }
+ 
+-void FrameInterpolationSwapChainVK::dispatchInterpolationCommands(uint32_t              currentBackBufferIndex,
++VkResult FrameInterpolationSwapChainVK::dispatchInterpolationCommands(uint32_t              currentBackBufferIndex,
+                                                                   FfxResource*          pInterpolatedFrame,
+                                                                   FfxResource*          pRealFrame,
+                                                                   SubmissionSemaphores& semaphoresToWait)
+@@ -1962,6 +2082,10 @@ void FrameInterpolationSwapChainVK::dispatchInterpolationCommands(uint32_t
+ 
+     *pRealFrame = backbuffer;
+ 
++    // Never enqueue a wait for a signal that a failed presenter cannot issue.
++    if (!presentInfo.awaitSubmission(interpolationOutputs[interpolationBufferIndex].availabilitySemaphoreValue))
++        return presentInfo.submissionError.load();
++
+     // interpolation queue must wait for output resource to become available
+     if (presentInfo.compositionMode == FGSwapchainCompositionMode::eComposeOnPresentQueue)
+     {
+@@ -2000,28 +2124,37 @@ void FrameInterpolationSwapChainVK::dispatchInterpolationCommands(uint32_t
+         {
+             // we have some necessary transitions, but we need a new command list
+ 
+-            VkCommands* interpolationCommandList =
+-                presentInfo.commandPool.get(presentInfo.device, presentInfo.interpolationQueue, "interpolationCommandList");
+-            VkCommandBuffer interpolationCommandBuffer = interpolationCommandList->reset();
++            VkCommands* interpolationCommandList;
++            VkCommandBuffer interpolationCommandBuffer;
++            const VkResult beginResult = presentInfo.commandPool.begin(presentInfo.device, presentInfo.interpolationQueue, "interpolationCommandList", interpolationCommandList, interpolationCommandBuffer);
++            if (beginResult != VK_SUCCESS)
++                return beginResult;
+ 
+             preInterpolationBarriers.record(interpolationCommandBuffer);
+             // there is nothing to signal
+             VkResult res = interpolationCommandList->execute(semaphoresToWait, semaphoresToSignal);
+-            FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "barriers prior to dispatchInterpolationCommands failed with error %d", res);
++            if (res != VK_SUCCESS)
++                return res;
+         }
+ 
+-        semaphoresToSignal.add(presentInfo.interpolationSemaphore, ++interpolationSemaphoreValue);
++        semaphoresToSignal.add(presentInfo.interpolationSemaphore, interpolationSemaphoreValue + 1);
+ 
++        registeredInterpolationCommandLists[currentBackBufferIndex] = nullptr;
+         VkResult res = pRegisteredCommandList->execute(semaphoresToWait, semaphoresToSignal);
+-        FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "dispatchInterpolationCommands failed with error %d", res);
++        if (res != VK_SUCCESS)
++            return res;
++        ++interpolationSemaphoreValue;
+ 
+         frameInterpolationResetCondition = false;
+         *pInterpolatedFrame = interpolationOutput();
+     }
+     else
+     {
+-        VkCommands* interpolationCommandList = presentInfo.commandPool.get(presentInfo.device, presentInfo.interpolationQueue, "interpolationCommandList");
+-        VkCommandBuffer interpolationCommandBuffer = interpolationCommandList->reset();
++        VkCommands* interpolationCommandList;
++        VkCommandBuffer interpolationCommandBuffer;
++        const VkResult beginResult = presentInfo.commandPool.begin(presentInfo.device, presentInfo.interpolationQueue, "interpolationCommandList", interpolationCommandList, interpolationCommandBuffer);
++        if (beginResult != VK_SUCCESS)
++            return beginResult;
+ 
+         FfxResource interpolatedResource = interpolationOutput();
+         VkImage     interpolatedImage    = static_cast<VkImage>(interpolatedResource.resource);
+@@ -2043,26 +2176,31 @@ void FrameInterpolationSwapChainVK::dispatchInterpolationCommands(uint32_t
+         // execute the necessary transitions
+         preInterpolationBarriers.record(interpolationCommandBuffer);
+ 
+-        if (frameGenerationCallback(&desc, frameGenerationCallbackContext) == FFX_OK)
++        const bool generated = frameGenerationCallback(&desc, frameGenerationCallbackContext) == FFX_OK &&
++                               desc.numInterpolatedFrames > 0;
++        if (!generated)
++        {
++            // Discard any partial provider commands. Record only the ownership
++            // transitions needed to deliver the real frame and reset history.
++            frameInterpolationResetCondition = true;
++            const VkResult resetResult = interpolationCommandList->reset(interpolationCommandBuffer);
++            if (resetResult != VK_SUCCESS)
++                return resetResult;
++            preInterpolationBarriers.record(interpolationCommandBuffer);
++        }
+         {
+             SubmissionSemaphores semaphoresToSignal;
+ 
+             ImageBarrierHelper postInterpolationBarriers;
+ 
+-            uint32_t compositionQueueFamily = 0xffffffff;
+-            if (presentInfo.compositionMode == FGSwapchainCompositionMode::eComposeOnPresentQueue)
+-            {
+-                compositionQueueFamily = presentInfo.presentQueue.familyIndex;
+-            }
+-            else if (presentInfo.compositionMode == FGSwapchainCompositionMode::eComposeOnPresentQueue)
+-            {
+-                compositionQueueFamily = presentInfo.gameQueue.familyIndex;
+-            }
++            const uint32_t compositionQueueFamily = presentInfo.compositionMode == FGSwapchainCompositionMode::eComposeOnPresentQueue
++                ? presentInfo.presentQueue.familyIndex : presentInfo.gameQueue.familyIndex;
+ 
+             if (presentInfo.interpolationQueue.familyIndex != compositionQueueFamily)
+             {
+                 // interpolation output queue family ownership transfer
+-                postInterpolationBarriers.add(interpolatedImage,
++                if (generated)
++                    postInterpolationBarriers.add(interpolatedImage,
+                                               InterpolationBufferTransferState.accessMask,
+                                               InterpolationBufferTransferState.accessMask,
+                                               InterpolationBufferTransferState.layout,
+@@ -2071,7 +2209,7 @@ void FrameInterpolationSwapChainVK::dispatchInterpolationCommands(uint32_t
+                                               compositionQueueFamily);
+ 
+                 // backbuffer queue family ownership transfer
+-                if (!presentInterpolatedOnly)
++                if (!presentInterpolatedOnly || !generated)
+                 {
+                     postInterpolationBarriers.add(currentBackBuffer,
+                                                   ReplacementBufferTransferState.accessMask,
+@@ -2084,23 +2222,21 @@ void FrameInterpolationSwapChainVK::dispatchInterpolationCommands(uint32_t
+                 postInterpolationBarriers.record(interpolationCommandBuffer);
+             }
+ 
+-            semaphoresToSignal.add(presentInfo.interpolationSemaphore, ++interpolationSemaphoreValue);
++            semaphoresToSignal.add(presentInfo.interpolationSemaphore, interpolationSemaphoreValue + 1);
+ 
+             VkResult res = interpolationCommandList->execute(semaphoresToWait, semaphoresToSignal);
+-            FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "dispatchInterpolationCommands failed with error %d", res);
+-        }
+-        else
+-        {
+-            interpolationCommandList->drop();
++            if (res != VK_SUCCESS)
++                return res;
++            ++interpolationSemaphoreValue;
+         }
+ 
+-        // reset condition if at least one frame was interpolated
+-        if (desc.numInterpolatedFrames > 0)
++        if (generated)
+         {
+             frameInterpolationResetCondition = false;
+             *pInterpolatedFrame              = interpolationOutput();
+         }
+     }
++    return VK_SUCCESS;
+ }
+ 
+ VkImageMemoryBarrier FrameinterpolationPresentInfo::queueFamilyOwnershipTransferGameToPresent(FfxResource resource) const
+@@ -2116,7 +2252,7 @@ VkResult FrameInterpolationSwapChainVK::presentInterpolated(const VkPresentInfoK
+     SubmissionSemaphores ToWaitGameQueue;
+ 
+     SubmissionSemaphores toSignalGameQueue;
+-    toSignalGameQueue.add(presentInfo.gameSemaphore, ++gameSemaphoreValue);
++    toSignalGameQueue.add(presentInfo.gameSemaphore, gameSemaphoreValue + 1);
+ 
+     // wait on the provided semaphores on the game queue
+     addPresentInfoSemaphores(pPresentInfo, ToWaitGameQueue);  // we need to wait on the semaphores the user provided
+@@ -2132,8 +2268,11 @@ VkResult FrameInterpolationSwapChainVK::presentInterpolated(const VkPresentInfoK
+ 
+     if (replacementBufferNeedsOwnershipTransfer || uiSurfaceNeedsOwnershipTransfer || needUICopy)
+     {
+-        VkCommands*     ownershipTransferCommandList = presentInfo.commandPool.get(presentInfo.device, presentInfo.gameQueue, "ownershipTranferCommandList");
+-        VkCommandBuffer ownershipCommandBuffer       = ownershipTransferCommandList->reset();
++        VkCommands* ownershipTransferCommandList;
++        VkCommandBuffer ownershipCommandBuffer;
++        const VkResult beginResult = presentInfo.commandPool.begin(presentInfo.device, presentInfo.gameQueue, "ownershipTranferCommandList", ownershipTransferCommandList, ownershipCommandBuffer);
++        if (beginResult != VK_SUCCESS)
++            return presentInfo.failSubmission(beginResult);
+ 
+         ImageBarrierHelper imageBarriers;
+         if (replacementBufferNeedsOwnershipTransfer)
+@@ -2161,24 +2300,30 @@ VkResult FrameInterpolationSwapChainVK::presentInterpolated(const VkPresentInfoK
+         imageBarriers.record(ownershipCommandBuffer);
+ 
+         VkResult res = ownershipTransferCommandList->execute(ToWaitGameQueue, toSignalGameQueue);
+-        FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "[presentInterpolated] queue family ownership transfer failed with error %d", res);
++        if (res != VK_SUCCESS)
++            return presentInfo.failSubmission(res);
+     }
+     else
+     {
+         // add a signal on the game queue for the interpolation queue to wait on
+         VkResult res = presentInfo.gameQueue.submit(VK_NULL_HANDLE, ToWaitGameQueue, toSignalGameQueue);
+-        FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "[presentInterpolated] game queue signal failed with error %d", res);
++        if (res != VK_SUCCESS)
++            return presentInfo.failSubmission(res);
      }
  
++    ++gameSemaphoreValue;
+     // interpolation should wait for the game semaphore
+     SubmissionSemaphores ToWaitInterpolationQueue;
+     ToWaitInterpolationQueue.add(presentInfo.gameSemaphore, gameSemaphoreValue);
+ 
+     FfxResource interpolatedFrame{}, realFrame{};
+-    dispatchInterpolationCommands(
++    const VkResult dispatch = dispatchInterpolationCommands(
+         currentBackBufferIndex, &interpolatedFrame, &realFrame, ToWaitInterpolationQueue);
++    if (dispatch != VK_SUCCESS)
++        return presentInfo.failSubmission(dispatch);
+ 
+-    EnterCriticalSection(&presentInfo.scheduledFrameCriticalSection);
++    const VkResult previousResult = presentInfo.lastPresentResult.exchange(VK_SUCCESS);
++    uint64_t nextPresent = framesSentForPresentation;
+ 
+     PacingData entry{};
+     entry.presentCallback                  = presentCallback;
+@@ -2205,11 +2350,11 @@ VkResult FrameInterpolationSwapChainVK::presentInterpolated(const VkPresentInfoK
+         fiInterpolated.doPresent                            = true;
+         fiInterpolated.resource                             = interpolatedFrame;
+         fiInterpolated.interpolationCompletedSemaphoreValue = interpolationSemaphoreValue;
+-        fiInterpolated.presentIndex                         = ++framesSentForPresentation;
++        fiInterpolated.presentIndex                         = ++nextPresent;
+     }
+ 
+     // real
+-    if (!presentInterpolatedOnly)
++    if (!presentInterpolatedOnly || !fiInterpolated.doPresent)
+     {
+         PacingData::FrameInfo& fiReal = entry.frames[PacingData::FrameType::Real];
+         if (realFrame.resource != nullptr)
+@@ -2217,29 +2362,36 @@ VkResult FrameInterpolationSwapChainVK::presentInterpolated(const VkPresentInfoK
+             fiReal.doPresent                            = true;
+             fiReal.resource                             = realFrame;
+             fiReal.interpolationCompletedSemaphoreValue = interpolationSemaphoreValue;
+-            fiReal.presentIndex                         = ++framesSentForPresentation;
++            fiReal.presentIndex                         = ++nextPresent;
+         }
+     }
+ 
+-    entry.replacementBufferSemaphoreSignal = framesSentForPresentation;
+-    entry.numFramesToPresent               = static_cast<uint32_t>(framesSentForPresentation - entry.numFramesSentForPresentationBase);
+-
+-    interpolationOutputs[interpolationBufferIndex].availabilitySemaphoreValue = entry.numFramesSentForPresentationBase + fiInterpolated.doPresent;
++    entry.replacementBufferSemaphoreSignal = nextPresent;
++    entry.numFramesToPresent = static_cast<uint32_t>(nextPresent - entry.numFramesSentForPresentationBase);
+ 
+     if (presentInfo.compositionMode == FGSwapchainCompositionMode::eComposeOnGameQueue)
+     {
+-        // launch composition now that PacingData has been set
+-        submitCompositionOnGameQueue(entry);
++        const VkResult res = submitCompositionOnGameQueue(entry);
++        if (res != VK_SUCCESS)
++            return presentInfo.failSubmission(res);
+     }
+ 
++    if (presentInfo.submissionError.load() != VK_SUCCESS)
++        return presentInfo.submissionError.load();
++
++    EnterCriticalSection(&presentInfo.scheduledFrameCriticalSection);
++    framesSentForPresentation = nextPresent;
++    interpolationOutputs[interpolationBufferIndex].availabilitySemaphoreValue = fiInterpolated.doPresent ? fiInterpolated.presentIndex : 0;
      presentInfo.resetTimer              = frameInterpolationResetCondition;
 +    if (entry.numFramesToPresent > 0)
 +        presentInfo.lastScheduledPresentIndex = entry.numFramesSentForPresentationBase + entry.numFramesToPresent;
      presentInfo.scheduledInterpolations = entry;
      LeaveCriticalSection(&presentInfo.scheduledFrameCriticalSection);
  
-@@ -2283,7 +2292,7 @@ VkResult FrameInterpolationSwapChainVK::queuePresentNonInterpolated(VkCommands*
+     // Set event to kick off async CPU present thread
+     SetEvent(presentInfo.presentEvent);
  
-     pCommands->execute(semaphoresToWait, semaphoresToSignal);
+-    return presentInfo.lastPresentResult.load();
++    return previousResult;
+ }
+ 
+ void FrameInterpolationSwapChainVK::registerUiResource(FfxResource uiResource, uint32_t flags)
+@@ -2275,23 +2427,30 @@ void FrameInterpolationSwapChainVK::setFramePacingTuning(const FfxSwapchainFrame
+ VkResult FrameInterpolationSwapChainVK::queuePresentNonInterpolated(VkCommands* pCommands, uint32_t imageIndex, SubmissionSemaphores& semaphoresToWait)
+ {
+     SubmissionSemaphores semaphoresToSignal;
+-    semaphoresToSignal.add(presentInfo.replacementBufferSemaphore, ++framesSentForPresentation);
++    const uint64_t nextPresent = framesSentForPresentation + 1;
++    semaphoresToSignal.add(presentInfo.replacementBufferSemaphore, nextPresent);
+     semaphoresToSignal.add(presentInfo.frameRenderedSemaphores[imageIndex]);  // not a timeline semaphore
+ 
+-    semaphoresToSignal.add(presentInfo.presentSemaphore, framesSentForPresentation);
+-    presentInfo.lastPresentSemaphoreValue = framesSentForPresentation;
++    semaphoresToSignal.add(presentInfo.presentSemaphore, nextPresent);
+ 
+-    pCommands->execute(semaphoresToWait, semaphoresToSignal);
++    const VkResult res = pCommands->execute(semaphoresToWait, semaphoresToSignal);
++    if (res != VK_SUCCESS)
++        return presentInfo.failSubmission(res);
  
 -    VkResult presentRes = presentToSwapChain(&presentInfo, imageIndex, imageIndex);
-+    VkResult presentRes = presentToSwapChain(&presentInfo, imageIndex);
-     FFX_ASSERT_MESSAGE_FORMAT(presentRes == VK_SUCCESS || presentRes == VK_SUBOPTIMAL_KHR || presentRes == VK_ERROR_OUT_OF_DATE_KHR,
-                               "[queuePresentNonInterpolated] present failed with error %d",
-                               presentRes);
-@@ -2552,7 +2561,7 @@ VkResult FrameInterpolationSwapChainVK::presentNonInterpolatedWithUiCompositionO
-         FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "[queuePresentNonInterpolated] queue family ownership transfer to present queue failed with error %d", res);
+-    FFX_ASSERT_MESSAGE_FORMAT(presentRes == VK_SUCCESS || presentRes == VK_SUBOPTIMAL_KHR || presentRes == VK_ERROR_OUT_OF_DATE_KHR,
+-                              "[queuePresentNonInterpolated] present failed with error %d",
+-                              presentRes);
++    framesSentForPresentation = nextPresent;
++    presentInfo.publishPresent(nextPresent);
++    return presentSubmittedImage(imageIndex);
++}
+ 
++VkResult FrameInterpolationSwapChainVK::presentSubmittedImage(uint32_t imageIndex)
++{
++    const VkResult presentRes = presentToSwapChain(&presentInfo, imageIndex);
++    SubmissionSemaphores semaphoresToWait;
++    SubmissionSemaphores semaphoresToSignal;
+     semaphoresToWait.add(presentInfo.presentSemaphore, framesSentForPresentation);
+-    VkResult res = presentInfo.gameQueue.submit(VK_NULL_HANDLE, semaphoresToWait, semaphoresToSignal);
+-    FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "[queuePresentNonInterpolated] game queue submit failed with error %d", res);
+-
++    const VkResult res = presentInfo.gameQueue.submit(VK_NULL_HANDLE, semaphoresToWait, semaphoresToSignal);
++    if (res != VK_SUCCESS)
++        return presentInfo.failSubmission(presentRes < 0 ? presentRes : res);
+     return presentRes;
+ }
+ 
+@@ -2319,25 +2478,35 @@ VkResult FrameInterpolationSwapChainVK::presentPassthrough(uint32_t
+     {
+         // queue family ownership transfer for replacement buffer
+         // srcBarrier needs to be executed on the game queue
+-        auto            ownershipList          = presentInfo.commandPool.get(presentInfo.device, presentInfo.gameQueue, "ownershipList");
+-        VkCommandBuffer ownershipCommandBuffer = ownershipList->reset();
++        VkCommands* ownershipList;
++        VkCommandBuffer ownershipCommandBuffer;
++        const VkResult beginResult = presentInfo.commandPool.begin(presentInfo.device, presentInfo.gameQueue, "ownershipList", ownershipList, ownershipCommandBuffer);
++        if (beginResult != VK_SUCCESS)
++            return presentInfo.failSubmission(beginResult);
+ 
+         ImageBarrierHelper ownershipBarriers;
+         ownershipBarriers.add(srcBarrier);
+         ownershipBarriers.record(ownershipCommandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+ 
+         VkResult res = ownershipList->execute(gameQueueWait, gameQueueSignal);
+-        FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "[presentPassthrough] queue submit failed with error %d", res);
++        if (res != VK_SUCCESS)
++            return presentInfo.failSubmission(res);
+     }
+     else
+     {
+         // just wait/signal the semaphores
+         VkResult res = presentInfo.gameQueue.submit(VK_NULL_HANDLE, gameQueueWait, gameQueueSignal);
+-        FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "[presentPassthrough] queue submit failed with error %d", res);
++        if (res != VK_SUCCESS)
++            return presentInfo.failSubmission(res);
+     }
+ 
+-    auto            passthroughList          = presentInfo.commandPool.get(presentInfo.device, presentInfo.presentQueue, "passthroughList");
+-    VkCommandBuffer passthroughCommandBuffer = passthroughList->reset();
++    ++gameSemaphoreValue;
++
++    VkCommands* passthroughList;
++    VkCommandBuffer passthroughCommandBuffer;
++    const VkResult beginResult = presentInfo.commandPool.begin(presentInfo.device, presentInfo.presentQueue, "passthroughList", passthroughList, passthroughCommandBuffer);
++    if (beginResult != VK_SUCCESS)
++        return presentInfo.failSubmission(beginResult);
+ 
+     // real swapchain buffer (that was just acquried) barrier
+     VkImageMemoryBarrier dstBarrier =
+@@ -2382,8 +2551,11 @@ VkResult FrameInterpolationSwapChainVK::presentNonInterpolatedWithUiCompositionO
+ 
+     if (needQueueOwnershipTransfer || needUICopy)
+     {
+-        auto            ownershipList          = presentInfo.commandPool.get(presentInfo.device, presentInfo.gameQueue, "ownershipList");
+-        VkCommandBuffer ownershipCommandBuffer = ownershipList->reset();
++        VkCommands* ownershipList;
++        VkCommandBuffer ownershipCommandBuffer;
++        const VkResult beginResult = presentInfo.commandPool.begin(presentInfo.device, presentInfo.gameQueue, "ownershipList", ownershipList, ownershipCommandBuffer);
++        if (beginResult != VK_SUCCESS)
++            return presentInfo.failSubmission(beginResult);
+ 
+         ImageBarrierHelper gameQueueBarriers;
+         
+@@ -2427,19 +2599,26 @@ VkResult FrameInterpolationSwapChainVK::presentNonInterpolatedWithUiCompositionO
+         gameQueueBarriers.record(ownershipCommandBuffer);
+ 
+         VkResult res = ownershipList->execute(gameQueueWait, gameQueueSignal);
+-        FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "[presentWithUiComposition] queue submit failed with error %d", res);
++        if (res != VK_SUCCESS)
++            return presentInfo.failSubmission(res);
+     }
+     else
+     {
+         VkResult res = presentInfo.gameQueue.submit(VK_NULL_HANDLE, gameQueueWait, gameQueueSignal);
+-        FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "[presentWithUiComposition] queue submit failed with error %d", res);
++        if (res != VK_SUCCESS)
++            return presentInfo.failSubmission(res);
+     }
+ 
++    ++gameSemaphoreValue;
++
+     // FFX doesn't have a undefined state. Transition to Present here. It will come back as Present after the callback
+     presentQueueBarriers.add(dstImage, 0, 0, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+ 
+-    auto            uiCompositionList = presentInfo.commandPool.get(presentInfo.device, presentInfo.presentQueue, "uiCompositionList");
+-    VkCommandBuffer uiCompositionCommandBuffer     = uiCompositionList->reset();
++    VkCommands* uiCompositionList;
++    VkCommandBuffer uiCompositionCommandBuffer;
++    const VkResult beginResult = presentInfo.commandPool.begin(presentInfo.device, presentInfo.presentQueue, "uiCompositionList", uiCompositionList, uiCompositionCommandBuffer);
++    if (beginResult != VK_SUCCESS)
++        return presentInfo.failSubmission(beginResult);
+ 
+     // transition layout & queue family ownership transfer (if necessary)
+     presentQueueBarriers.record(uiCompositionCommandBuffer);
+@@ -2463,7 +2642,11 @@ VkResult FrameInterpolationSwapChainVK::presentNonInterpolatedWithUiCompositionO
+     }
+     desc.frameID               = currentFrameID;
+ 
+-    presentCallback(&desc, presentCallbackContext);
++    if (presentCallback(&desc, presentCallbackContext) != FFX_OK)
++    {
++        uiCompositionList->drop();
++        return presentInfo.failSubmission(VK_ERROR_INITIALIZATION_FAILED);
++    }
+ 
+     return queuePresentNonInterpolated(uiCompositionList, imageIndex, presentQueueWait);
+ }
+@@ -2474,8 +2657,11 @@ VkResult FrameInterpolationSwapChainVK::presentNonInterpolatedWithUiCompositionO
+                                                                                            SubmissionSemaphores& presentQueueWait,
+                                                                                            bool                  needUICopy)
+ {
+-    auto            uiCompositionList          = presentInfo.commandPool.get(presentInfo.device, presentInfo.gameQueue, "uiCompositionList");
+-    VkCommandBuffer uiCompositionCommandBuffer = uiCompositionList->reset();
++    VkCommands* uiCompositionList;
++    VkCommandBuffer uiCompositionCommandBuffer;
++    const VkResult beginResult = presentInfo.commandPool.begin(presentInfo.device, presentInfo.gameQueue, "uiCompositionList", uiCompositionList, uiCompositionCommandBuffer);
++    if (beginResult != VK_SUCCESS)
++        return presentInfo.failSubmission(beginResult);
+ 
+     if (needUICopy)
+         copyUiResource(uiCompositionCommandBuffer, gameQueueWait, false);
+@@ -2510,9 +2696,14 @@ VkResult FrameInterpolationSwapChainVK::presentNonInterpolatedWithUiCompositionO
+     }
+     desc.usePremulAlpha        = ((presentInfo.uiCompositionFlags & FFX_UI_COMPOSITION_FLAG_USE_PREMUL_ALPHA) != 0);
+     desc.frameID               = currentFrameID;
+-    presentCallback(&desc, presentCallbackContext);
++    if (presentCallback(&desc, presentCallbackContext) != FFX_OK)
++    {
++        uiCompositionList->drop();
++        return presentInfo.failSubmission(VK_ERROR_INITIALIZATION_FAILED);
++    }
+ 
+-    gameQueueSignal.add(presentInfo.replacementBufferSemaphore, ++framesSentForPresentation);
++    const uint64_t nextPresent = framesSentForPresentation + 1;
++    gameQueueSignal.add(presentInfo.replacementBufferSemaphore, nextPresent);
+ 
+     ImageBarrierHelper presentQueueBarriers;
+     if (presentInfo.presentQueue.familyIndex != presentInfo.gameQueue.familyIndex)
+@@ -2533,37 +2724,34 @@ VkResult FrameInterpolationSwapChainVK::presentNonInterpolatedWithUiCompositionO
+     }
+ 
+     // cannot signal after present on the present queue, so signal here
+-    gameQueueSignal.add(presentInfo.presentSemaphore, framesSentForPresentation);
+-    presentInfo.lastPresentSemaphoreValue = framesSentForPresentation;
++    gameQueueSignal.add(presentInfo.presentSemaphore, nextPresent);
+ 
+     VkResult res = uiCompositionList->execute(gameQueueWait, gameQueueSignal);
+-    FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "[presentWithUiComposition2] queue submit failed with error %d", res);
++    if (res != VK_SUCCESS)
++        return presentInfo.failSubmission(res);
++
++    ++gameSemaphoreValue;
++    framesSentForPresentation = nextPresent;
++    presentInfo.publishPresent(nextPresent);
+ 
+     if (presentInfo.presentQueue.familyIndex != presentInfo.gameQueue.familyIndex)
+     {
+-        auto            ownershipList          = presentInfo.commandPool.get(presentInfo.device, presentInfo.presentQueue, "ownershipList");
+-        VkCommandBuffer ownershipCommandBuffer = ownershipList->reset();
++        VkCommands* ownershipList;
++        VkCommandBuffer ownershipCommandBuffer;
++        const VkResult beginResult = presentInfo.commandPool.begin(presentInfo.device, presentInfo.presentQueue, "ownershipList", ownershipList, ownershipCommandBuffer);
++        if (beginResult != VK_SUCCESS)
++            return presentInfo.failSubmission(beginResult);
+ 
+         presentQueueBarriers.record(ownershipCommandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+ 
+         SubmissionSemaphores presentQueueSignal;
+         presentQueueSignal.add(presentInfo.frameRenderedSemaphores[imageIndex]);  // not a timeline semaphore
+         res = ownershipList->execute(presentQueueWait, presentQueueSignal);
+-        FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "[queuePresentNonInterpolated] queue family ownership transfer to present queue failed with error %d", res);
++        if (res != VK_SUCCESS)
++            return presentInfo.failSubmission(res);
      }
  
 -    VkResult presentRes = presentToSwapChain(&presentInfo, imageIndex, imageIndex);
-+    VkResult presentRes = presentToSwapChain(&presentInfo, imageIndex);
-     FFX_ASSERT_MESSAGE_FORMAT(presentRes == VK_SUCCESS || presentRes == VK_SUBOPTIMAL_KHR || presentRes == VK_ERROR_OUT_OF_DATE_KHR,
-                               "[queuePresentNonInterpolated] present failed with error %d",
-                               presentRes);
+-    FFX_ASSERT_MESSAGE_FORMAT(presentRes == VK_SUCCESS || presentRes == VK_SUBOPTIMAL_KHR || presentRes == VK_ERROR_OUT_OF_DATE_KHR,
+-                              "[queuePresentNonInterpolated] present failed with error %d",
+-                              presentRes);
+-
+-    SubmissionSemaphores semaphoresToWait;
+-    SubmissionSemaphores semaphoresToSignal;
+-    semaphoresToWait.add(presentInfo.presentSemaphore, framesSentForPresentation);
+-    res = presentInfo.gameQueue.submit(VK_NULL_HANDLE, semaphoresToWait, semaphoresToSignal);
+-    FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "[queuePresentNonInterpolated] game queue submit failed with error %d", res);
+-
+-    return presentRes;
++    return presentSubmittedImage(imageIndex);
+ }
+ 
+ VkResult FrameinterpolationPresentInfo::acquireNextRealImage(uint32_t& imageIndex, VkSemaphore& acquireSemaphore)
+@@ -2598,6 +2786,12 @@ VkResult FrameInterpolationSwapChainVK::queuePresent(VkQueue queue, const VkPres
+ 
+     EnterCriticalSection(&criticalSection);
+ 
++    if (presentInfo.submissionError != VK_SUCCESS)
++    {
++        LeaveCriticalSection(&criticalSection);
++        return presentInfo.submissionError;
++    }
++
+     uint32_t currentBackBufferIndex = replacementSwapBufferIndex;
+ 
+     // ensure that we aren't running too ahead of the
+@@ -2613,6 +2807,14 @@ VkResult FrameInterpolationSwapChainVK::queuePresent(VkQueue queue, const VkPres
+ 
+     // Verify integrity of internal UI resource
+     bool needUICopy = false;
++    // Releasing or copying an internal UI image may depend on the last
++    // asynchronous composition. Ordinary frames do not wait for this ticket.
++    if (previousFrameWasInterpolated && uiReplacementBuffer.image &&
++        !presentInfo.awaitSubmission(framesSentForPresentation))
++    {
++        LeaveCriticalSection(&criticalSection);
++        return presentInfo.submissionError.load();
++    }
+     if (verifyUiDuplicateResource())
+     {
+         // check here if the UI resource will have to be copied to the internal resource
+@@ -2622,9 +2824,16 @@ VkResult FrameInterpolationSwapChainVK::queuePresent(VkQueue queue, const VkPres
+ 
+     if (runInterpolation)
+     {
+-        WaitForSingleObject(presentInfo.interpolationEvent, INFINITE);
++        if (WaitForSingleObject(presentInfo.interpolationEvent, INFINITE) != WAIT_OBJECT_0)
++            presentInfo.failSubmission(VK_ERROR_DEVICE_LOST);
+ 
+-        res = presentInterpolated(pPresentInfo, currentBackBufferIndex, needUICopy);
++        if (presentInfo.submissionError.load() == VK_SUCCESS)
++            res = presentInterpolated(pPresentInfo, currentBackBufferIndex, needUICopy);
++        if (presentInfo.submissionError.load() != VK_SUCCESS)
++        {
++            LeaveCriticalSection(&criticalSection);
++            return presentInfo.submissionError.load();
++        }
+     }
+     else
+     {
+@@ -2638,11 +2847,12 @@ VkResult FrameInterpolationSwapChainVK::queuePresent(VkQueue queue, const VkPres
+         // game queue will increment the gameSemaphore
+         // we don't signal here because some queue family ownership transfer might be needed
+         SubmissionSemaphores gameQueueSignal;
+-        gameQueueSignal.add(presentInfo.gameSemaphore, ++gameSemaphoreValue);
++        const uint64_t nextGame = gameSemaphoreValue + 1;
++        gameQueueSignal.add(presentInfo.gameSemaphore, nextGame);
+ 
+         // present queue should wait for the game queue to be finished
+         SubmissionSemaphores presentQueueWait; // wait on the present queue
+-        presentQueueWait.add(presentInfo.gameSemaphore, gameSemaphoreValue);
++        presentQueueWait.add(presentInfo.gameSemaphore, nextGame);
+ 
+         // fails 
+         FFX_ASSERT_MESSAGE(pPresentInfo->pNext == nullptr, "VkPresentInfoKHR::pNext not yet supported.");
+@@ -2650,10 +2860,11 @@ VkResult FrameInterpolationSwapChainVK::queuePresent(VkQueue queue, const VkPres
+         uint32_t imageIndex = 0;
+         VkSemaphore acquireSemaphore = VK_NULL_HANDLE;
+         
+-        VkResult res = presentInfo.acquireNextRealImage(imageIndex, acquireSemaphore);
++        res = presentInfo.acquireNextRealImage(imageIndex, acquireSemaphore);
+         FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR || res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_NOT_READY || res == VK_TIMEOUT, "[queuePresent] acquiring next image failed with error %d", res);
+         if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)
+         {
++            const VkResult acquisition = res;
+             // composition queue should wait until the image is available to render into it
+             if (presentInfo.compositionMode == FGSwapchainCompositionMode::eComposeOnPresentQueue)
+             {
+@@ -2679,12 +2890,33 @@ VkResult FrameInterpolationSwapChainVK::queuePresent(VkQueue queue, const VkPres
+             {
+                 res = presentPassthrough(imageIndex, gameQueueWait, gameQueueSignal, presentQueueWait);
+             }
++            if (presentInfo.submissionError != VK_SUCCESS)
++            {
++                LeaveCriticalSection(&criticalSection);
++                return res;
++            }
++            // Preserve the suggestion to recreate even if presentation itself succeeded.
++            if (res == VK_SUCCESS)
++                res = acquisition;
+         }
+         else
+         {
+-            // no image was acquired. Skip present. Just signal the replacement buffer semaphore for it to be used at a later point
+-            gameQueueSignal.add(presentInfo.replacementBufferSemaphore, ++framesSentForPresentation);
+-            presentInfo.gameQueue.submit(VK_NULL_HANDLE, gameQueueWait, gameQueueSignal);
++            // No present was scheduled. Consume the application waits and finish its
++            // writes before recycling this image. Never advance the present/reuse
++            // timelines here: the presenter may still own the preceding ticket.
++            const VkResult submitResult = presentInfo.gameQueue.submit(VK_NULL_HANDLE, gameQueueWait, gameQueueSignal);
++            if (submitResult != VK_SUCCESS)
++            {
++                presentInfo.failSubmission(submitResult);
++                LeaveCriticalSection(&criticalSection);
++                return submitResult;
++            }
++            gameSemaphoreValue = nextGame;
++            if (!waitForSemaphoreValue(presentInfo.device, presentInfo.gameSemaphore, gameSemaphoreValue, UINT64_MAX, presentInfo.waitCallback))
++            {
++                LeaveCriticalSection(&criticalSection);
++                return VK_ERROR_DEVICE_LOST;
++            }
+         }
+     }
+ 
+@@ -2702,19 +2934,27 @@ VkResult FrameInterpolationSwapChainVK::queuePresent(VkQueue queue, const VkPres
+ 
+     LeaveCriticalSection(&criticalSection);
+ 
+-    waitForSemaphoreValue(
+-        presentInfo.device, presentInfo.replacementBufferSemaphore, replacementSwapBuffers[replacementSwapBufferIndex].availabilitySemaphoreValue, UINT64_MAX, presentInfo.waitCallback);
++    if (!presentInfo.awaitSubmission(replacementSwapBuffers[replacementSwapBufferIndex].availabilitySemaphoreValue))
++        return presentInfo.submissionError.load();
++    if (!waitForSemaphoreValue(
++        presentInfo.device, presentInfo.replacementBufferSemaphore, replacementSwapBuffers[replacementSwapBufferIndex].availabilitySemaphoreValue, UINT64_MAX, presentInfo.waitCallback))
++        return VK_ERROR_DEVICE_LOST;
+     
+     return res;
+ }
+ 
+ bool FrameInterpolationSwapChainVK::spawnPresenterThread()
+ {
++    if (presentInfo.submissionError.load() != VK_SUCCESS)
++        return false;
+     if (interpolationThreadHandle == NULL)
+     {
++        ResetEvent(presentInfo.pacerEvent);
++        ResetEvent(presentInfo.presentEvent);
+         presentInfo.shutdown = false;
+         interpolationThreadHandle = CreateThread(nullptr, 0, interpolationThread, reinterpret_cast<void*>(&presentInfo), 0, nullptr);
+-        FFX_ASSERT(interpolationThreadHandle != NULL);
++        if (!interpolationThreadHandle)
++            presentInfo.failSubmission(VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
+         if (interpolationThreadHandle != 0)
+         {
+@@ -2757,7 +2997,24 @@ void FrameInterpolationSwapChainVK::setHdrMetadata(VkDevice device, const VkHdrM
+ 
+ uint64_t FrameInterpolationSwapChainVK::getLastPresentCount()
+ {
+-    return presentInfo.realPresentCount;
++    uint64_t counts[3];
++    getPresentStatistics(counts);
++    return counts[1];
++}
++
++void FrameInterpolationSwapChainVK::getPresentStatistics(uint64_t* counts)
++{
++    EnterCriticalSection(&presentInfo.swapchainCriticalSection);
++    counts[0] = presentInfo.presentAttempts;
++    counts[1] = presentInfo.acceptedPresents;
++    counts[2] = presentInfo.generatedPresents;
++    LeaveCriticalSection(&presentInfo.swapchainCriticalSection);
++}
++
++// Versioned Salt's extension. Keep the SDK replacement-function ABI intact.
++extern "C" __declspec(dllexport) void saltsGetPresentStatisticsV1(VkSwapchainKHR swapchain, uint64_t* counts)
++{
++    reinterpret_cast<FrameInterpolationSwapChainVK*>(swapchain)->getPresentStatistics(counts);
+ }
+ 
+ VkCommandBuffer FrameInterpolationSwapChainVK::getInterpolationCommandList()
+@@ -2780,12 +3037,11 @@ VkCommandBuffer FrameInterpolationSwapChainVK::getInterpolationCommandList()
+             registeredCommands = nullptr;
+         }
+ 
+-        registeredCommands = presentInfo.commandPool.get(presentInfo.device, presentInfo.interpolationQueue, "getInterpolationCommandList");
+-        FFX_ASSERT(registeredCommands);
+-
+-        commandBuffer = registeredCommands->reset();
+-
+-        registeredInterpolationCommandLists[currentBackBufferIndex] = registeredCommands;
++        const VkResult beginResult = presentInfo.commandPool.begin(presentInfo.device, presentInfo.interpolationQueue,
++            "getInterpolationCommandList", registeredCommands, commandBuffer);
++        if (beginResult != VK_SUCCESS)
++            presentInfo.failSubmission(beginResult);
++        registeredInterpolationCommandLists[currentBackBufferIndex] = commandBuffer ? registeredCommands : nullptr;
+     }
+ 
+     LeaveCriticalSection(&criticalSection);
+@@ -2816,7 +3072,8 @@ VkResult FrameInterpolationSwapChainVK::submitCompositionOnGameQueue(const Pacin
+                 uint32_t realSwapchainImageIndex = 0;
+ 
+                 res = compositeSwapChainFrame(&presentInfo, &entry, (PacingData::FrameType)frameType, realSwapchainImageIndex, presentInfo.gameQueue, toWait, toSignal, uiSurfaceTransfered);
+-                FFX_ASSERT_MESSAGE_FORMAT(res == VK_SUCCESS, "compositeSwapChainFrame failed with error %d", res);
++                if (res != VK_SUCCESS)
++                    return res;
+             }
+         }
+ 
 diff --git a/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK.h b/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK.h
-index 0218ade..20c2c0a 100644
+index 0218ade..7413e7d 100644
 --- a/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK.h
 +++ b/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK.h
-@@ -190,6 +190,9 @@ struct FrameinterpolationPresentInfo
+@@ -189,12 +189,24 @@ struct FrameinterpolationPresentInfo
+     VkSemaphore replacementBufferSemaphore                                                   = VK_NULL_HANDLE;
      VkSemaphore compositionSemaphore                                                         = VK_NULL_HANDLE;
  
-     uint64_t    lastPresentSemaphoreValue = 0;
+-    uint64_t    lastPresentSemaphoreValue = 0;
++    // A scheduled frame is not yet a valid dependency for a queue submission.
++    std::atomic<uint64_t> lastPresentSemaphoreValue{0};
++    std::atomic<VkResult> submissionError{VK_SUCCESS};
++    VkResult failSubmission(VkResult error);
++    CONDITION_VARIABLE ticketChanged = CONDITION_VARIABLE_INIT;
++    void publishPresent(uint64_t ticket, bool complete = false);
++    bool awaitSubmission(uint64_t ticket, bool complete = false);
 +    // A GPU timeline signal precedes vkQueuePresentKHR; track host completion too.
 +    uint64_t lastScheduledPresentIndex = 0;
 +    std::atomic<uint64_t> lastCompletedPresentIndex{0};
  
      VkSemaphore acquireSemaphores[FFX_FRAME_INTERPOLATION_SWAP_CHAIN_MAX_ACQUIRE_SEMAPHORE_COUNT] = {};
      uint32_t    nextAcquireSemaphoreIndex                                                         = 0;
+ 
+-    uint64_t realPresentCount = 0;
++    // Protected by swapchainCriticalSection, including reads from the game thread.
++    uint64_t presentAttempts = 0;
++    uint64_t acceptedPresents = 0;
++    uint64_t generatedPresents = 0;
+ 
+     // using win32 threads to set the priorities
+     HANDLE           presenterThreadHandle         = NULL;
+@@ -205,16 +217,16 @@ struct FrameinterpolationPresentInfo
+     CRITICAL_SECTION swapchainCriticalSection;
+ 
+     FGSwapchainCompositionMode compositionMode = FGSwapchainCompositionMode::eNone;
+-    volatile bool              resetTimer      = false;
+-    volatile bool              shutdown        = false;
++    std::atomic<bool>          resetTimer{false};
++    std::atomic<bool>          shutdown{false};
+ 
+     VkResult acquireNextRealImage(uint32_t& imageIndex, VkSemaphore& acquireSemaphore);
+ 
+     // small helpers for queue ownership transfer
+     VkImageMemoryBarrier queueFamilyOwnershipTransferGameToPresent(FfxResource resource) const;
+ 
+-    volatile double            safetyMarginInSec = 0.0001; //0.1ms
+-    volatile double            varianceFactor    = 0.1;
++    std::atomic<double>        safetyMarginInSec{0.0001}; //0.1ms
++    std::atomic<double>        varianceFactor{0.1};
+ 
+     FfxWaitCallbackFunc waitCallback               = nullptr;
+ };
+@@ -243,6 +255,7 @@ public:  // vulkan functions reimplementation
+     void setHdrMetadata(VkDevice device, const VkHdrMetadataEXT* pMetadata);
+ 
+     uint64_t getLastPresentCount();
++    void getPresentStatistics(uint64_t* counts);
+ 
+ public:
+     void            setFrameGenerationConfig(FfxFrameGenerationConfig const* config);
+@@ -273,9 +286,10 @@ private:
+                                                                    SubmissionSemaphores& gameQueueSignal,
+                                                                    SubmissionSemaphores& presentQueueWait,
+                                                                    bool                  needUICopy);
++    VkResult presentSubmittedImage(uint32_t imageIndex);
+     VkResult queuePresentNonInterpolated(VkCommands* pCommands, uint32_t imageIndex, SubmissionSemaphores& semaphoresToWait);
+ 
+-    void     dispatchInterpolationCommands(uint32_t              currentBackBufferIndex,
++    VkResult dispatchInterpolationCommands(uint32_t              currentBackBufferIndex,
+                                            FfxResource*          pInterpolatedFrame,
+                                            FfxResource*          pRealFrame,
+                                            SubmissionSemaphores& semaphoresToWait);
 diff --git a/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK_DebugPacing.cpp b/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK_DebugPacing.cpp
 index 48af082..5c46e01 100644
 --- a/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK_DebugPacing.cpp
@@ -228,6 +1537,210 @@ index 3a6bdd7..74beb38 100644
  
  FFX_API FfxErrorCode ffxFrameInterpolationDebugPacing(const FfxPresentCallbackDescription* params, void* unusedUserCtx);
 +void releaseDebugPacingForDevice(VkDevice device, const VkAllocationCallbacks* allocator);
+diff --git a/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK_Helpers.h b/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK_Helpers.h
+index 25f2c1e..8e0a833 100644
+--- a/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK_Helpers.h
++++ b/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK_Helpers.h
+@@ -22,6 +22,7 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <vulkan/vulkan.h>
+ 
+ #include <FidelityFX/host/ffx_assert.h>
+@@ -104,14 +105,34 @@ class VkCommands
+     VkCommandPool   commandPool             = VK_NULL_HANDLE;
+     VkCommandBuffer commandBuffer           = VK_NULL_HANDLE;
+     VkSemaphore     semaphore               = VK_NULL_HANDLE;
+-    uint64_t        availableSemaphoreValue = 0;
++    std::atomic<uint64_t> availableSemaphoreValue{0};
++
++    // occupy() reserves one ticket. A failed end/submit never queues its
++    // signal, so return that reservation to the pool before teardown.
++    VkResult completeSubmission(VkResult result)
++    {
++        if (result != VK_SUCCESS)
++            --availableSemaphoreValue;
++        return result;
++    }
+ 
+ public:
+     void release(const VkAllocationCallbacks* pAllocator = nullptr)
+     {
+         if (device != VK_NULL_HANDLE)
+         {
+-            vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
++            // Destroying the pool frees its buffers, including partial initialization.
++            // Only wait for a signal reserved by a successfully submitted list.
++            const uint64_t value = availableSemaphoreValue.load();
++            if (semaphore && value)
++            {
++                VkSemaphoreWaitInfo wait{};
++                wait.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
++                wait.semaphoreCount = 1;
++                wait.pSemaphores = &semaphore;
++                wait.pValues = &value;
++                vkWaitSemaphores(device, &wait, UINT64_MAX);
++            }
+             vkDestroyCommandPool(device, commandPool, pAllocator);
+             vkDestroySemaphore(device, semaphore, pAllocator);
+         }
+@@ -133,7 +154,7 @@ public:
+         return commandPool != VK_NULL_HANDLE;
+     }
+ 
+-    bool verify(VkDevice inputDevice, uint32_t queueFamily)
++    VkResult verify(VkDevice inputDevice, uint32_t queueFamily)
+     {
+         VkResult res = initiated() ? VK_SUCCESS : VK_ERROR_UNKNOWN;
+ 
+@@ -185,7 +206,7 @@ public:
+             release();
+         }
+ 
+-        return res == VK_SUCCESS;
++        return res;
+     }
+ 
+     void occupy(VulkanQueue inputQueue, const char* name)
+@@ -196,16 +217,11 @@ public:
+         // TODO: set names
+     }
+ 
+-    VkCommandBuffer reset()
++    VkResult reset(VkCommandBuffer& output)
+     {
+         VkResult res = vkResetCommandPool(device, commandPool, 0);
+-        if (res == VK_SUCCESS)
+-        {
+-            res = vkResetCommandBuffer(commandBuffer, 0);
+-            if (res == VK_SUCCESS)
+-            {
+-            }
+-        }
++        if (res != VK_SUCCESS)
++            return completeSubmission(res);
+ 
+         VkCommandBufferBeginInfo beginInfo = {};
+         beginInfo.sType                    = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+@@ -214,8 +230,9 @@ public:
+         beginInfo.pInheritanceInfo         = nullptr;
+ 
+         res = vkBeginCommandBuffer(commandBuffer, &beginInfo);
+-
+-        return commandBuffer;
++        if (res == VK_SUCCESS)
++            output = commandBuffer;
++        return completeSubmission(res);
+     }
+ 
+     VkCommandBuffer list()
+@@ -226,29 +243,26 @@ public:
+     VkResult execute()
+     {
+         VkResult res = vkEndCommandBuffer(commandBuffer);
+-        if (res != VK_SUCCESS)
+-            return res;
+-        
+-        return queue.submit(commandBuffer, semaphore, availableSemaphoreValue);
++        if (res == VK_SUCCESS)
++            res = queue.submit(commandBuffer, semaphore, availableSemaphoreValue);
++        return completeSubmission(res);
+     }
+ 
+     VkResult execute(SubmissionSemaphores& semaphoresToWait, SubmissionSemaphores& semaphoresToSignal)
+     {
+         VkResult res = vkEndCommandBuffer(commandBuffer);
+-        if (res != VK_SUCCESS)
+-            return res;
+-        
+-        semaphoresToSignal.add(semaphore, availableSemaphoreValue);
+-        return queue.submit(commandBuffer, semaphoresToWait, semaphoresToSignal);
++        if (res == VK_SUCCESS)
++        {
++            semaphoresToSignal.add(semaphore, availableSemaphoreValue);
++            res = queue.submit(commandBuffer, semaphoresToWait, semaphoresToSignal);
++        }
++        return completeSubmission(res);
+     }
+ 
+-    VkResult drop()
++    void drop()
+     {
+-        VkResult res = vkEndCommandBuffer(commandBuffer);
+-        if (res != VK_SUCCESS)
+-            return res;
+-        
+-        return queue.submit(VK_NULL_HANDLE, semaphore, availableSemaphoreValue);
++        // No work was submitted. Reuse resets the entire pool before recording.
++        --availableSemaphoreValue;
+     }
+ 
+     bool available()
+@@ -286,10 +300,6 @@ public:
+             for (size_t idx = 0; idx < Capacity; idx++)
+             {
+                 auto& cmds = buffer[familyIndex][idx];
+-                while (cmds.initiated() && !cmds.available())
+-                {
+-                    // wait for list to be idling
+-                }
+                 cmds.release();
+             }
+ 
+@@ -301,7 +311,7 @@ public:
+         DeleteCriticalSection(&criticalSection);
+     }
+ 
+-    VkCommands* get(VkDevice device, VulkanQueue queue, const char* name)
++    VkResult begin(VkDevice device, VulkanQueue queue, const char* name, VkCommands*& commands, VkCommandBuffer& bufferHandle)
+     {
+         EnterCriticalSection(&criticalSection);
+ 
+@@ -320,26 +330,27 @@ public:
+             }
+         }
+ 
+-        FFX_ASSERT(familyIndex < NumFamilies);
+-
+-        VkCommands* pCommands = nullptr;
+-        
+-        for (size_t idx = 0; idx < Capacity && (pCommands == nullptr); idx++)
++        commands = nullptr;
++        bufferHandle = VK_NULL_HANDLE;
++        VkResult res = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++        if (familyIndex < NumFamilies)
+         {
+-            auto& cmds = buffer[familyIndex][idx];
+-            if (cmds.verify(device, queue.familyIndex) && cmds.available())
++            for (auto& candidate : buffer[familyIndex])
+             {
+-                pCommands = &cmds;
++                res = candidate.verify(device, queue.familyIndex);
++                if (res != VK_SUCCESS)
++                    break;
++                if (candidate.available())
++                {
++                    candidate.occupy(queue, name);
++                    commands = &candidate;
++                    break;
++                }
++                res = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+             }
+         }
+-
+-        FFX_ASSERT(pCommands);
+-
+-        pCommands->occupy(queue, name);
+-
+         LeaveCriticalSection(&criticalSection);
+-
+-        return pCommands;
++        return commands ? commands->reset(bufferHandle) : res;
+     }
+ };
+ 
 diff --git a/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK_UiComposition.cpp b/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK_UiComposition.cpp
 index eb88430..6dd2b39 100644
 --- a/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK_UiComposition.cpp

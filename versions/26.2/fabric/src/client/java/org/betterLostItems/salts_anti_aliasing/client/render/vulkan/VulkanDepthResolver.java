@@ -45,7 +45,7 @@ final class VulkanDepthResolver {
             KHRDynamicRendering.vkCmdBeginRenderingKHR(commandBuffer, rendering);
             KHRDynamicRendering.vkCmdEndRenderingKHR(commandBuffer);
             barrier(commandBuffer, stack, sourceTexture, destinationTexture);
-            int endResult = VK12.vkEndCommandBuffer(commandBuffer);
+            int endResult = VulkanFailures.checkDevice(VK12.vkEndCommandBuffer(commandBuffer));
             if (endResult != VK12.VK_SUCCESS) throw new IllegalStateException("Cannot end depth resolve command buffer: " + endResult);
             encoder.execute(commandBuffer);
         }

@@ -24,6 +24,18 @@ if ($VulkanImportLibrary) { $cmakeArgs += "-DVulkan_LIBRARY=$VulkanImportLibrary
 if ($LASTEXITCODE -ne 0) { throw 'FidelityFX configuration failed' }
 & cmake --build $BuildDirectory --config Release --parallel 8
 if ($LASTEXITCODE -ne 0) { throw 'FidelityFX build failed' }
+# Exercise the same static backend the DLL just linked. A timeout, missing GPU or
+# assertion failure is a failed build gate. SALTS_VALIDATE_PRESENT=1 enables VVL.
+$gate = Join-Path $BuildDirectory 'proxy-tests'
+$testArgs = @('-S', (Join-Path $PSScriptRoot 'tests'), '-B', $gate, '-A', 'x64', "-DSALTS_FFX_SDK=$sdkRoot")
+if ($VulkanIncludeDirectory) { $testArgs += "-DVulkan_INCLUDE_DIR=$VulkanIncludeDirectory" }
+if ($VulkanImportLibrary) { $testArgs += "-DVulkan_LIBRARY=$VulkanImportLibrary" }
+& cmake @testArgs
+if ($LASTEXITCODE -ne 0) { throw 'FidelityFX presentation tests configuration failed' }
+& cmake --build $gate --config Release
+if ($LASTEXITCODE -ne 0) { throw 'FidelityFX presentation tests compilation failed' }
+& ctest --test-dir $gate -C Release --no-tests=error -V
+if ($LASTEXITCODE -ne 0) { throw 'Do not redistribute this runtime. Presentation safety tests failed.' }
 $runtime = Join-Path $sdkRoot 'ffx-api/bin/amd_fidelityfx_vk.dll'
 Get-FileHash -LiteralPath $runtime -Algorithm SHA256
 Write-Output "Built $runtime. Stage it in native/redist/windows-x86_64 with the upstream MIT license."

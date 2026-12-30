@@ -127,16 +127,6 @@ public final class RenderTuning implements Cloneable {
         spatialMsaaSamples = defaults.spatialMsaaSamples;
         spatialAlphaToCoverage = defaults.spatialAlphaToCoverage;
         spatialSsaaScale = defaults.spatialSsaaScale;
-        smaaQuality = defaults.smaaQuality;
-        ssaaFilter = defaults.ssaaFilter;
-        ssaaLinearLight = defaults.ssaaLinearLight;
-        taaHistoryFilter = defaults.taaHistoryFilter;
-        taaJitterPhases = defaults.taaJitterPhases;
-        entityMotion = defaults.entityMotion;
-        motionVertexBudget = defaults.motionVertexBudget;
-        for (var pre : SpatialAa.values())
-            for (var setting : NumericTuningSetting.forMode(pre.method(), true))
-                setting.reset(this, defaults);
     }
 
     public RenderTuning copy() {

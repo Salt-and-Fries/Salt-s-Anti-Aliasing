@@ -44,7 +44,7 @@ fabricApi {
     }
 }
 
-if (project.minecraft_version in ['26.2', '26.3']) {
+if (project.minecraft_version in project.built_in_vulkan_targets.split(',')) {
     fabricApi.configureTests {
         createSourceSet = true
         modId = 'salts_anti_aliasing_validation'
@@ -73,18 +73,47 @@ dependencies {
     if (project.hasProperty('sodiumProfile')) {
         def profile = project.property('sodiumProfile')
         if (!(profile in ['stable', 'beta'])) throw new GradleException('sodiumProfile must be stable or beta')
-        runtimeOnly "maven.modrinth:sodium:${profile == 'stable' ? project.sodium_stable_runtime : project.sodium_beta_runtime}"
+        if (profile == 'stable' || project.hasProperty('sodium_beta_runtime'))
+            runtimeOnly "maven.modrinth:sodium:${profile == 'stable' ? project.sodium_stable_runtime : project.sodium_beta_runtime}"
     }
 
     testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
     testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.11.4"
     testImplementation "net.caffeinemc:sodium-fabric-api:${project.sodium_api_version}"
-    if (project.minecraft_version == '26.3') {
+    if (project.supports_iris) {
         testImplementation "maven.modrinth:iris:${project.iris_version}"
     }
 }
 
+// Compile patch releases against their own game and dependencies. Only reuse the
+// adapter sources and client mixins. Each release has its own main and test manifests.
+if (project.renderer_adapter != project.minecraft_version) {
+    def adapter = rootProject.file("versions/$project.renderer_adapter/fabric/src")
+    ['main', 'client', 'test', 'gametest'].each { name ->
+        sourceSets[name].java.srcDir new File(adapter, "$name/java")
+    }
+    sourceSets.client.resources.srcDir new File(adapter, 'client/resources')
+}
+
+// RenderPearl sources compile against each release's own game and optional mod APIs.
+if (project.supports_iris) {
+    ['main', 'client', 'test', 'gametest'].each { name ->
+        sourceSets[name].java.srcDir rootProject.file("versions/renderpearl/src/$name/java")
+        sourceSets[name].resources.srcDir rootProject.file("versions/renderpearl/src/$name/resources")
+    }
+}
+
+if (project.renderer_adapter in ['26.2', '26.3']) {
+    sourceSets.client.java.srcDir rootProject.file('versions/modern/legacy-ui/client/java')
+    sourceSets.gametest.java.srcDir rootProject.file('versions/modern/legacy-ui/gametest/java')
+}
+
 // Client adapters are tested with real off-heap vertex buffers without launching the game.
+sourceSets.client.java.srcDir rootProject.file('versions/fabric-shared/src/main/java')
+sourceSets.client.java.srcDir rootProject.file('versions/fabric-platform/src/main/java')
+sourceSets.client.java.srcDir rootProject.file('versions/modern/src/client/java')
+sourceSets.test.java.srcDir rootProject.file('versions/modern/src/test/java')
+sourceSets.gametest.java.srcDir rootProject.file('versions/modern/src/gametest/java')
 sourceSets.test.compileClasspath += sourceSets.client.output
 sourceSets.test.runtimeClasspath += sourceSets.client.output
 tasks.named('compileTestJava') { dependsOn tasks.named('clientClasses') }
@@ -93,6 +122,8 @@ if (project.hasProperty('sodiumProfile')) {
     tasks.register('verifySodiumRuntime') {
         doLast {
             def profile = project.property('sodiumProfile')
+            if (profile == 'beta' && !project.hasProperty('sodium_beta_runtime'))
+                throw new GradleException("No Sodium beta is pinned for Minecraft $project.minecraft_version. Use -PsodiumProfile=stable.")
             def expected = profile == 'stable' ? project.sodium_stable_sha256 : project.sodium_beta_sha256
             def artifact = configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts.find {
                 it.moduleVersion.id.group == 'maven.modrinth' && it.name == 'sodium'
@@ -111,11 +142,21 @@ if (project.hasProperty('sodiumProfile')) {
 
 test {
     useJUnitPlatform()
+    systemProperty 'salts.test.minecraft', project.minecraft_version
+    systemProperty 'salts.test.loader', 'fabric'
     jvmArgs '--enable-native-access=ALL-UNNAMED'
 }
 
 processResources {
     filteringCharset "UTF-8"
+
+    // 26.4 renamed the fullscreen vertex shader. Keep the same shared effect definitions
+    // and perform the substitution for both development and production resources.
+    if (project.renderer_adapter == '26.4') {
+        filesMatching('assets/salts_anti_aliasing/post_effect/*.json') {
+            filter { line -> line.replace('minecraft:core/screenquad', 'minecraft:core/screentriangle') }
+        }
+    }
 
     from(rootProject.file("native/redist")) {
         into "assets/${project.archives_base_name.replace('-', '_')}/native"
@@ -161,12 +202,17 @@ publishing {
     }
 }
 
+apply from: rootProject.file('tools/verify-native.gradle')
+
 // Public builds must never contain NVIDIA's user-downloaded executable runtime.
 tasks.register('verifyPublicJar') {
     dependsOn tasks.named('jar')
     inputs.file(tasks.named('jar').flatMap { it.archiveFile })
+    inputs.files(project.nativeVerificationInputs)
     doLast {
         new java.util.zip.ZipFile(tasks.named('jar').get().archiveFile.get().asFile).withCloseable { zip ->
+            project.verifyNativePayload(zip)
+            project.verifyOptionalPlugins(zip)
             def names = zip.entries().collect { it.name }
             def readJson = { name ->
                 def entry = zip.getEntry(name)
@@ -174,7 +220,14 @@ tasks.register('verifyPublicJar') {
                 zip.getInputStream(entry).withCloseable { new groovy.json.JsonSlurper().parse(it) }
             }
             def metadata = readJson('fabric.mod.json')
-            if (metadata.id != 'salts_anti_aliasing' || metadata.environment != 'client'
+            if (project.renderer_adapter == '26.4') {
+                def effects = names.findAll { it.startsWith('assets/salts_anti_aliasing/post_effect/') && it.endsWith('.json') }
+                if (effects.isEmpty() || effects.any { effect ->
+                    readJson(effect).passes.any { it.vertex_shader == 'minecraft:core/screenquad' }
+                }) throw new GradleException('Missing or obsolete fullscreen effects for 26.4')
+            }
+            if (metadata.id != 'salts_anti_aliasing' || metadata.version != rootProject.version.toString()
+                    || metadata.environment != 'client'
                     || metadata.depends.minecraft != project.minecraft_version)
                 throw new GradleException("The public jar must target the ${project.minecraft_version} Fabric client")
             if (names.any { it.startsWith('org/betterLostItems/salts_anti_aliasing/validation/') })
@@ -210,23 +263,7 @@ tasks.register('verifyPublicJar') {
                 if (!names.contains(sgsrRoot + 'licenses/sgsr/' + file))
                     throw new GradleException("Missing SGSR provenance: ${file}")
             }
-            def xessRoot = 'assets/salts_anti_aliasing/native/xess/windows-x86_64/'
-            def xessManifest = new Properties()
-            def manifestEntry = zip.getEntry(xessRoot + 'bundle.properties')
-            if (manifestEntry == null) throw new GradleException('The XeSS runtime manifest is missing')
-            zip.getInputStream(manifestEntry).withCloseable { xessManifest.load(it) }
-            ['salts_xess_bridge.dll', 'libxess.dll', 'LICENSE-Intel-XeSS.txt', 'third-party-programs.txt'].each { file ->
-                def entry = zip.getEntry(xessRoot + file)
-                if (entry == null) throw new GradleException("Missing XeSS bundle file: ${file}")
-                def digest = java.security.MessageDigest.getInstance('SHA-256')
-                zip.getInputStream(entry).withCloseable { input ->
-                    byte[] buffer = new byte[65536]
-                    int count
-                    while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count)
-                }
-                if (digest.digest().encodeHex().toString() != xessManifest.getProperty(file + '.sha256'))
-                    throw new GradleException("XeSS bundle checksum mismatch: ${file}")
-            }
+
         }
     }
 }

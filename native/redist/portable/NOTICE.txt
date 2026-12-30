@@ -1,0 +1,7 @@
+Salt's Anti Aliasing portable FSR 2 and 3 Vulkan upscalers
+
+The Linux and macOS libraries incorporate AMD FidelityFX SDK 1.1.4 (MIT).
+The AMD license is packaged in ../windows-x86_64/LICENSE-AMD-FidelityFX.txt.
+The portable backend uses JonathanOrr's MIT-licensed xplane-fsr3 compatibility
+header and SDK patch, included under LICENSE-xplane-fsr3.txt.
+The native/portable directory contains the build recipe, patches and input hashes.

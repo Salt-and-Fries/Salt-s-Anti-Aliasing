@@ -19,3 +19,9 @@ Reproduction instructions: native/fsr_bridge/Build-FidelityFxRuntime.ps1.
 
 Presentation draining also waits for the SDK presenter CPU to finish its Vulkan queue
 calls; a GPU timeline signal alone occurs before vkQueuePresentKHR returns.
+
+A failed real acquisition consumes outstanding game waits before recycling
+the image and leaves the presentation timeline unchanged. Drain failures and
+the underlying present status reach the caller. saltsGetPresentStatisticsV1
+exposes attempts, accepted presents and accepted generated presents from
+one synchronized snapshot. These counters cannot establish physical scanout.

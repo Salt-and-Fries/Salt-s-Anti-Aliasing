@@ -1,5 +1,8 @@
 package org.betterLostItems.salts_anti_aliasing.vulkanmod.mixin;
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import org.betterLostItems.salts_anti_aliasing.vulkanmod.SaltsVulkanModClient;
+import org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.VulkanContext;
+import net.vulkanmod.vulkan.Vulkan;
 import net.vulkanmod.vulkan.Framebuffer;
 import org.spongepowered.asm.mixin.*;
 import org.spongepowered.asm.mixin.injection.*;
@@ -18,21 +21,36 @@ abstract class LegacyTargetsMixin implements LegacyTargetAccess {
             ci.cancel();
             return;
         }
-        if (salts$target != null) { net.vulkanmod.vulkan.Vulkan.waitIdle(); salts$target.cleanUp(); }
-        salts$target = new Framebuffer(width, height, 37, false);
-        this.width = this.viewWidth = width; this.height = this.viewHeight = height;
+        // Leave other mods' targets under their own framebuffer integration.
+        if (!SaltsVulkanModClient.creatingScene() && salts$target == null) return;
+        if (salts$target != null) salts$release();
+        salts$target = new LegacySceneFramebuffer(width, height);
+        this.width = this.viewWidth = width;
+        this.height = this.viewHeight = height;
         ci.cancel();
     }
+
+    @Unique private void salts$release() {
+        VulkanContext.check(VulkanContext.waitIdle(Vulkan.getDevice()), "Wait for legacy target");
+        Framebuffer retire = salts$target;
+        salts$target = null;
+        retire.cleanUp();
+    }
+
     @Inject(method = "destroyBuffers", at = @At("HEAD"), cancellable = true)
     private void salts$destroy(CallbackInfo ci) {
-        if (salts$target != null) { net.vulkanmod.vulkan.Vulkan.waitIdle(); salts$target.cleanUp(); salts$target = null; }
+        if (salts$target == null) return;
+        salts$release();
         ci.cancel();
     }
+
     @Inject(method = "bindWrite", at = @At("HEAD"), cancellable = true)
     private void salts$bind(boolean viewport, CallbackInfo ci) {
-        if (salts$target != null) {
-            LegacyRenderer.getInstance().beginRendering(null, salts$target);
-            if (viewport) { LegacyRenderer.setViewport(0, 0, width, height); LegacyRenderer.setScissor(0, 0, width, height); }
+        if (salts$target == null) return;
+        LegacyRenderer.getInstance().beginRendering(null, salts$target);
+        if (viewport) {
+            LegacyRenderer.setViewport(0, 0, width, height);
+            LegacyRenderer.setScissor(0, 0, width, height);
         }
         ci.cancel();
     }

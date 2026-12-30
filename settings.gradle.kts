@@ -1,6 +1,10 @@
 pluginManagement {
     repositories {
         maven { url = uri("https://maven.leclowndu93150.dev/releases") }
+        maven {
+            url = uri("https://nexus.gtnewhorizons.com/repository/public/")
+            content { includeGroup("com.gtnewhorizons") }
+        }
         gradlePluginPortal()
         mavenCentral()
         maven { url = uri("https://maven.fabricmc.net/") }
@@ -11,7 +15,7 @@ pluginManagement {
 
 plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "0.9.0"
-    id("dev.prism.settings") version "0.6.8"
+    id("dev.prism.settings") version "0.7.1"
 }
 
 rootProject.name = "Salts Anti Aliasing"
@@ -22,25 +26,15 @@ project(":vulkanmod").projectDir = file("versions/vulkanmod")
 prism {
     sharedCommon("versions/common")
 
-    for (minecraftVersion in listOf("1.18.2", "1.19.2", "1.19.3", "1.19.4", "1.20", "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6", "1.21", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5")) {
+    val modern = providers.gradleProperty("built_in_vulkan_targets").get().split(",")
+    val selected = providers.gradleProperty("ciMinecraft").orNull
+    val legacy = (groovy.json.JsonSlurper().parse(
+        settingsDir.resolve("versions/vulkanmod/compatibility/official-targets.json")) as List<*>)
+        .map { (it as Map<*, *>)["minecraft"].toString() }
+    require(selected == null || selected in modern || selected in legacy) { "Unknown Minecraft target: $selected" }
+
+    // Limit Loom setup in each matrix job. Release builds configure the entire project.
+    for (minecraftVersion in (if (selected == null) legacy + modern else listOf(selected))) {
         version(minecraftVersion) { common(); fabric() }
-    }
-
-    for (minecraftVersion in listOf("1.21.9", "1.21.10", "1.21.11")) {
-        version(minecraftVersion) { common(); fabric() }
-    }
-
-    for (minecraftVersion in listOf("26.1", "26.1.1", "26.1.2")) {
-        version(minecraftVersion) { common(); fabric() }
-    }
-
-    version("26.2") {
-        common()
-        fabric()
-    }
-
-    version("26.3") {
-        common()
-        fabric()
     }
 }

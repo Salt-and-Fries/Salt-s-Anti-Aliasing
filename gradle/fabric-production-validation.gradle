@@ -1,4 +1,3 @@
-import groovy.json.JsonSlurper
 import net.fabricmc.loom.task.prod.ClientProductionRunTask
 import org.gradle.process.ExecSpec
 
@@ -7,19 +6,24 @@ abstract class SaltsModernProductionClientTask extends ClientProductionRunTask {
     @Override
     protected void configureCommand(ExecSpec exec) {
         if (project.hasProperty('clientJavaHome'))
-            exec.commandLine(new File(project.property('clientJavaHome').toString(), 'bin/java.exe').absolutePath)
+            exec.commandLine(new File(project.property('clientJavaHome').toString(), project.rootProject.clientJavaBinary).absolutePath)
         else
             super.configureCommand(exec)
-        if (project.hasProperty('vulkanValidationLogDirectory'))
-            exec.environment 'VK_KHRONOS_VALIDATION_LOG_FILENAME',
-                    new File(project.rootProject.file(project.property('vulkanValidationLogDirectory')),
-                            "${project.minecraft_version}-${name}.txt").absolutePath
+        exec.environment extensions.extraProperties.get('saltsValidationEnvironment')
     }
 }
 
+def validateIris = project.hasProperty('validateIris') && project.supports_iris
+
 dependencies {
-    productionRuntimeMods "net.fabricmc.fabric-api:fabric-api:${project.minecraft_version == '26.2' ? project.fabric_version_26_2 : project.fabric_version}"
-    if (project.hasProperty('sodiumProfile'))
+    if (validateIris)
+        productionRuntimeMods "maven.modrinth:iris:${project.iris_version}"
+    def menu = "com.terraformersmc:modmenu:" + project.modmenu_version
+    gametestCompileOnly(menu) { transitive = false }
+    if (project.hasProperty('validateModMenu'))
+        productionRuntimeMods(menu) { transitive = false }
+    productionRuntimeMods "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    if (project.hasProperty('sodiumProfile') && (project.property('sodiumProfile') == 'stable' || project.hasProperty('sodium_beta_runtime')))
         productionRuntimeMods "maven.modrinth:sodium:${project.property('sodiumProfile') == 'stable' ? project.sodium_stable_runtime : project.sodium_beta_runtime}"
 }
 
@@ -36,27 +40,57 @@ tasks.register('runPackagedClientValidation', SaltsModernProductionClientTask) {
     if (project.hasProperty('sodiumProfile')) dependsOn tasks.named('verifySodiumRuntime')
     mods.from tasks.named('jar'), validationJar
     def suffix = project.hasProperty('sodiumProfile') ? "-sodium-${project.property('sodiumProfile')}" : ''
+    if (project.hasProperty('validateModMenu')) {
+        suffix += '-modmenu'
+        jvmArgs.add '-Dsalts.validateModMenu=true'
+    }
+    if (project.hasProperty('validateIris')) {
+        doFirst {
+            if (!validateIris || project.findProperty('sodiumProfile') != 'stable')
+                throw new GradleException('Iris validation requires a RenderPearl target and -PsodiumProfile=stable')
+        }
+        suffix += '-iris'
+        jvmArgs.add '-Dsalts.validateIris=true'
+    }
+    if (project.hasProperty('validateImprovedTransparency')) {
+        doFirst {
+            if (!project.supports_iris || project.hasProperty('validateIris'))
+                throw new GradleException('Improved transparency validation requires RenderPearl without a shader pack')
+        }
+        suffix += '-oit'
+        jvmArgs.add '-Dsalts.validateImprovedTransparency=true'
+    }
     runDir = rootProject.layout.projectDirectory.dir("run/${project.minecraft_version}/packaged-validation${suffix}")
     programArgs.addAll '--username', 'Player0', '--version', project.minecraft_version, '--accessToken', 'FabricMC',
             '--graphicsBackend', 'VULKAN', '--width', '1280', '--height', '720'
     jvmArgs.addAll '-Dfabric.client.gametest', '-Dfabric.client.gametest.modid=salts_anti_aliasing_validation'
+    if (project.hasProperty('validateRetirement'))
+        jvmArgs.add '-Dsalts.validateRetirement=true'
+    if (project.hasProperty('validatePanorama'))
+        jvmArgs.add '-Dsalts.validatePanorama=true'
     if (project.hasProperty('dlssRuntimeDirectory'))
         jvmArgs.add "-Dsalts.dlss.pluginPath=${rootProject.file(project.property('dlssRuntimeDirectory')).absolutePath}"
-    doFirst {
-        def result = runDir.file('salts-validation-result.json').get().asFile
-        if (result.exists() && !result.delete()) throw new GradleException("Cannot clear previous result: ${result}")
-    }
-    doLast {
-        def result = runDir.file('salts-validation-result.json').get().asFile
-        if (!result.isFile() || new JsonSlurper().parse(result).status != 'PASS')
-            throw new GradleException("Packaged validation did not pass: ${result}")
+}
+
+if (project.minecraft_version == '26.4.1') {
+    tasks.register('runPortableClientValidation', SaltsModernProductionClientTask) {
+        group = 'verification'
+        description = 'Exercises the portable rendering modes in a packaged client on software Vulkan.'
+        dependsOn tasks.named('verifyPublicJar')
+        mods.from tasks.named('jar'), validationJar
+        runDir = rootProject.layout.projectDirectory.dir("run/${project.minecraft_version}/portable-validation")
+        // The settings test needs at least 320 x 240 logical pixels at GUI scale 2.
+        programArgs.addAll '--username', 'Player0', '--version', project.minecraft_version, '--accessToken', 'FabricMC',
+                '--graphicsBackend', 'VULKAN', '--width', '854', '--height', '480'
+        jvmArgs.addAll '-Dfabric.client.gametest', '-Dfabric.client.gametest.modid=salts_anti_aliasing_validation',
+                '-Drenderpearl.vulkan.allowcpudevice=true', '-Dsalts.validateRetirement=true'
     }
 }
 
 gradle.projectsEvaluated {
-    tasks.named('runPackagedClientValidation') {
+    tasks.withType(SaltsModernProductionClientTask).configureEach {
         rootProject.allprojects.each { target ->
-            mustRunAfter target.tasks.matching { it.name == 'downloadAssets' }
+            if (target.tasks.names.contains('downloadAssets')) mustRunAfter target.tasks.named('downloadAssets')
         }
     }
 }

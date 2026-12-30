@@ -1,0 +1,80 @@
+diff --git a/salts_fsr_bridge.cpp b/salts_fsr_bridge.cpp
+index 8bed041..b28d155 100755
+--- a/salts_fsr_bridge.cpp
++++ b/salts_fsr_bridge.cpp
+@@ -307,24 +307,18 @@ bool load_ffx_runtime(JNIEnv* env, jstring runtime_path_value) {
+     return g_ffx_module != nullptr;
+ }
+ 
+-bool load_vulkan_loader() {
+-    if (g_vk_get_device_proc_addr != nullptr) {
+-        return true;
+-    }
+-
+-    g_vulkan_module = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+-    if (g_vulkan_module == nullptr) {
+-        g_vulkan_module = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+-    }
+-    if (g_vulkan_module == nullptr) {
+-        return false;
+-    }
+-
++bool load_vulkan_loader(JNIEnv* env, jclass bridge, VkInstance instance) {
++    auto getter = env->GetStaticMethodID(bridge, "vulkanLoader", "()J");
++    if (!getter) return false;
++    auto address = env->CallStaticLongMethod(bridge, getter);
++    if (env->ExceptionCheck() || !address) return false;
++    g_vk_get_instance_proc_addr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(address);
+     g_vk_get_device_proc_addr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+-            dlsym(g_vulkan_module, "vkGetDeviceProcAddr"));
+-    g_vk_get_instance_proc_addr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+-            dlsym(g_vulkan_module, "vkGetInstanceProcAddr"));
+-    return g_vk_get_device_proc_addr != nullptr && g_vk_get_instance_proc_addr != nullptr;
++        g_vk_get_instance_proc_addr(instance, "vkGetDeviceProcAddr"));
++    using Bind = bool (*)(PFN_vkGetInstanceProcAddr, VkInstance);
++    auto bind = reinterpret_cast<Bind>(load_symbol(g_ffx_module, "saltsBindVulkan"));
++    // An external, self-contained FidelityFX runtime may use its own dispatch.
++    return g_vk_get_device_proc_addr && (!bind || bind(g_vk_get_instance_proc_addr, instance));
+ }
+ #endif
+ 
+@@ -422,11 +416,20 @@ bool physical_device_has_extension(const char* name) {
+ }
+ 
+ bool has_required_fidelityfx_vulkan_entrypoints() {
++    // The upscalers write unformatted storage images. Both game backends request this
++    // core feature when available. Reject unsupported hardware before creating pipelines.
++    auto features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(
++            g_vk_get_instance_proc_addr(g_vk_instance, "vkGetPhysicalDeviceFeatures"));
++    VkPhysicalDeviceFeatures supported{};
++    if (!features) return false;
++    features(g_vk_physical_device, &supported);
++    if (!supported.shaderStorageImageWriteWithoutFormat) return false;
+     if (!physical_device_has_extension(VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME)) {
+         return true;
+     }
+ 
+-    return has_vulkan_device_proc("vkGetBufferMemoryRequirements2KHR");
++    return has_vulkan_device_proc("vkGetBufferMemoryRequirements2KHR")
++            || (load_symbol(g_ffx_module, "saltsBindVulkan") && has_vulkan_device_proc("vkGetBufferMemoryRequirements2"));
+ }
+ 
+ bool load_vulkan_frame_generation_symbols() {
+@@ -1100,7 +1103,7 @@ FfxApiResource mask_input(jlong image, uint32_t width, uint32_t height) {
+ extern "C" JNIEXPORT jint JNICALL
+ Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_initializeNative(
+         JNIEnv* env,
+-        jclass,
++        jclass bridge,
+         jstring runtime_path,
+         jlong vk_instance,
+         jlong vk_physical_device,
+@@ -1157,7 +1160,7 @@ Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativ
+         if (!load_ffx_symbols()) {
+             return -3;
+         }
+-        if (!load_vulkan_loader()) {
++        if (!load_vulkan_loader(env, bridge, handle_from_jlong<VkInstance>(vk_instance))) {
+             return -4;
+         }
+ 

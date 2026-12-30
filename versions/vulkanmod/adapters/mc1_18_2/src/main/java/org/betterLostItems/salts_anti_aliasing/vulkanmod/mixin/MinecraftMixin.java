@@ -10,6 +10,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = Minecraft.class, priority = 1100)
 abstract class MinecraftMixin {
+    @Inject(method = "tick", at = @At("HEAD"))
+    private void salts$releaseWorld(org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        if (Minecraft.getInstance().level == null) SaltsVulkanModClient.disconnect();
+    }
+
     @Inject(method="close",at=@At("HEAD"))
     private void salts$finishBeforeVanillaShutdown(org.spongepowered.asm.mixin.injection.callback.CallbackInfo info){
         SaltsVulkanModClient.close();

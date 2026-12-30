@@ -45,7 +45,8 @@ public final class VulkanSceneDlssController {
     public void retry() { disabledAfterFailure=false; resetHistoryPending=true; }
     public RenderTarget motionTarget() { return motionVectorTarget; }
     private final NativeFeatureRetirement retirement=new NativeFeatureRetirement();
-    private boolean disabledAfterFailure;
+    private volatile boolean disabledAfterFailure;
+    boolean captureDisabled() { return disabledAfterFailure; }
     private boolean destroyResourcesAfterFrame;
     private boolean active;
     private TextureTarget sceneTarget;
@@ -81,10 +82,11 @@ public final class VulkanSceneDlssController {
         String configuration=config.mode+":"+config.dlssQualityPreset+":"+config.tuning.dlssModel+":"+config.tuning.dlssColorInput+":"+gameRenderer.mainRenderTarget().getColorTexture().getFormat()+":"+gameRenderer.mainRenderTarget().width+"x"+gameRenderer.mainRenderTarget().height;
         if (!configuration.equals(lastConfiguration)) { retry(); lastConfiguration=configuration; }
         if (config.mode != AntiAliasingMode.DLSS_SUPER_RESOLUTION) { destroyResources(); retirement.inactive(()->DlssRuntime.instance().releaseRenderResources()); return; }
-        retirement.active();
         if (disabledAfterFailure || !DlssRuntime.instance().isReady()) {
+            retirement.inactive(() -> DlssRuntime.instance().releaseRenderResources());
             return;
         }
+        retirement.active();
 
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level == null) {
@@ -123,6 +125,7 @@ public final class VulkanSceneDlssController {
             this.mainTarget = mainTarget;
             active = true;
         } catch (RuntimeException exception) {
+            VulkanFailures.requireRecoverable(exception);
             disableAfterFailure("Disabling DLSS after a setup failure", exception);
         }
     }
@@ -137,6 +140,7 @@ public final class VulkanSceneDlssController {
         try {
             active = false;
             if (!VulkanSceneTemporalController.instance().hasValidFrameMatrices()) {
+                org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.failure(config.mode, "Missing camera transform");
                 resolveSceneColor(sceneTarget, mainTarget);
                 resetHistoryPending = true;
                 return;
@@ -167,11 +171,7 @@ public final class VulkanSceneDlssController {
             }
             resetHistoryPending = false;
         } catch (RuntimeException exception) {
-            try {
-                resolveSceneColor(sceneTarget, mainTarget);
-            } catch (RuntimeException fallbackException) {
-                exception.addSuppressed(fallbackException);
-            }
+            VulkanFailures.restore(exception, () -> resolveSceneColor(sceneTarget, mainTarget));
             disableAfterFailure("Disabling DLSS after an evaluate failure", exception);
         } finally {
             clearFrameState();
@@ -307,7 +307,7 @@ public final class VulkanSceneDlssController {
             result = DlssRuntime.instance().evaluate(parameters);
             nativeResourceBarrier(commandBuffer, stack);
         }
-        int endResult = VK12.vkEndCommandBuffer(commandBuffer);
+        int endResult = VulkanFailures.checkDevice(VK12.vkEndCommandBuffer(commandBuffer));
         if (endResult != VK12.VK_SUCCESS) {
             MetricsDiagnostics.warn(
                     "dlss.controller",
@@ -391,7 +391,7 @@ public final class VulkanSceneDlssController {
             outputTarget.resize(outputWidth, outputHeight);
         }
         if (sceneTarget == null) {
-            sceneTarget = new TextureTarget(SCENE_TARGET_LABEL, width, height, true, colorFormat);
+            sceneTarget = new OwnedTextureTarget(SCENE_TARGET_LABEL, width, height, true, colorFormat);
             recordTargetChange("created", SCENE_TARGET_LABEL, sceneTarget, colorFormat);
         } else if (sceneTarget.width != width || sceneTarget.height != height) {
             int previousWidth = sceneTarget.width;
@@ -401,7 +401,7 @@ public final class VulkanSceneDlssController {
         }
 
         if (motionVectorTarget == null) {
-            motionVectorTarget = new TextureTarget(MOTION_VECTOR_TARGET_LABEL, width, height, true, GpuFormat.RG16_FLOAT);
+            motionVectorTarget = new OwnedTextureTarget(MOTION_VECTOR_TARGET_LABEL, width, height, true, GpuFormat.RG16_FLOAT);
             recordTargetChange("created", MOTION_VECTOR_TARGET_LABEL, motionVectorTarget, GpuFormat.RG16_FLOAT);
         } else if (motionVectorTarget.width != width || motionVectorTarget.height != height) {
             int previousWidth = motionVectorTarget.width;
@@ -461,6 +461,12 @@ public final class VulkanSceneDlssController {
         destroyResources();
     }
 
+    void releaseAfterIdle() {
+        clearFrameState();
+        retirement.reset();
+        destroyResources();
+    }
+
     private void destroyResources() {
         // Shared with XeSS: an inactive DLSS controller must not retire its buffers every frame.
         if (sceneTarget != null) VulkanParticleMotionRenderer.release();
@@ -470,7 +476,8 @@ public final class VulkanSceneDlssController {
             outputTarget = null;
         }
         if (sceneTarget != null) {
-            recordTargetChange("destroyed", SCENE_TARGET_LABEL, sceneTarget, sceneTarget.getColorTexture().getFormat());
+            if (sceneTarget.getColorTexture() != null)
+                recordTargetChange("destroyed", SCENE_TARGET_LABEL, sceneTarget, sceneTarget.getColorTexture().getFormat());
             sceneTarget.destroyBuffers();
             sceneTarget = null;
         }
@@ -481,7 +488,7 @@ public final class VulkanSceneDlssController {
         }
     }
 
-    private void clearFrameState() {
+    void clearFrameState() {
         active = false;
         mainTarget = null;
     }

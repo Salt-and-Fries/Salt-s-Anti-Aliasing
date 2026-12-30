@@ -123,7 +123,8 @@ public final class VulkanShaderCompiler {
                 } else if (!name.startsWith("include/")) {
                     name = path.substring(0, path.lastIndexOf('/') + 1) + name;
                 }
-                String included = imported.add(name) ? expand(name, importing, imported) : "";
+                String included = imported.contains(name) ? "" : expand(name, importing, imported);
+                imported.add(name);
                 matcher.appendReplacement(output, java.util.regex.Matcher.quoteReplacement(included));
             }
             matcher.appendTail(output);

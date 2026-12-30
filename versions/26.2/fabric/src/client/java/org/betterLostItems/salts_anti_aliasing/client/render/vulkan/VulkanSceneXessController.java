@@ -42,7 +42,8 @@ public final class VulkanSceneXessController {
     public void retry() { disabledAfterFailure=false; resetHistoryPending=true; }
     public RenderTarget motionTarget() { return motionVectorTarget; }
     private final NativeFeatureRetirement retirement=new NativeFeatureRetirement();
-    private boolean disabledAfterFailure;
+    private volatile boolean disabledAfterFailure;
+    boolean captureDisabled() { return disabledAfterFailure; }
     private boolean destroyResourcesAfterFrame;
     private boolean active;
     private TextureTarget sceneTarget;
@@ -77,10 +78,11 @@ public final class VulkanSceneXessController {
         String configuration=config.mode+":"+config.xessQualityPreset+":"+gameRenderer.mainRenderTarget().getColorTexture().getFormat()+":"+gameRenderer.mainRenderTarget().width+"x"+gameRenderer.mainRenderTarget().height;
         if (!configuration.equals(lastConfiguration)) { retry(); lastConfiguration=configuration; }
         if (config.mode != AntiAliasingMode.XESS_SUPER_RESOLUTION) { destroyResources(); retirement.inactive(()->XessRuntime.instance().releaseRenderResources()); return; }
-        retirement.active();
         if (disabledAfterFailure || !XessRuntime.instance().isReady()) {
+            retirement.inactive(() -> XessRuntime.instance().releaseRenderResources());
             return;
         }
+        retirement.active();
 
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level == null) {
@@ -102,6 +104,7 @@ public final class VulkanSceneXessController {
             this.mainTarget = mainTarget;
             active = true;
         } catch (RuntimeException exception) {
+            VulkanFailures.requireRecoverable(exception);
             disableAfterFailure("Disabling XeSS after a setup failure", exception);
         }
     }
@@ -116,6 +119,7 @@ public final class VulkanSceneXessController {
         try {
             active = false;
             if (!VulkanSceneTemporalController.instance().hasValidFrameMatrices()) {
+                org.betterLostItems.salts_anti_aliasing.client.render.common.RenderingHealth.failure(config.mode, "Missing camera transform");
                 resolveSceneColor(sceneTarget, mainTarget);
                 resetHistoryPending = true;
                 return;
@@ -146,11 +150,7 @@ public final class VulkanSceneXessController {
             }
             resetHistoryPending = false;
         } catch (RuntimeException exception) {
-            try {
-                resolveSceneColor(sceneTarget, mainTarget);
-            } catch (RuntimeException fallbackException) {
-                exception.addSuppressed(fallbackException);
-            }
+            VulkanFailures.restore(exception, () -> resolveSceneColor(sceneTarget, mainTarget));
             disableAfterFailure("Disabling XeSS after an evaluate failure", exception);
         } finally {
             clearFrameState();
@@ -263,7 +263,7 @@ public final class VulkanSceneXessController {
                     temporal.resetHistoryThisFrame() || resetHistoryPending);
             nativeResourceBarrier(commandBuffer, stack, false);
         }
-        int endResult = VK12.vkEndCommandBuffer(commandBuffer);
+        int endResult = VulkanFailures.checkDevice(VK12.vkEndCommandBuffer(commandBuffer));
         if (endResult != VK12.VK_SUCCESS) {
             MetricsDiagnostics.warn(
                     "xess.controller",
@@ -323,7 +323,7 @@ public final class VulkanSceneXessController {
 
     private void ensureTargets(int width, int height, int outputWidth, int outputHeight) {
         GpuFormat colorFormat = GpuFormat.RGBA8_UNORM;
-        if (linearTarget == null) linearTarget = new TextureTarget("Salt's XeSS Linear Input", width, height, false, GpuFormat.RGBA16_FLOAT);
+        if (linearTarget == null) linearTarget = new OwnedTextureTarget("Salt's XeSS Linear Input", width, height, false, GpuFormat.RGBA16_FLOAT);
         else if (linearTarget.width != width || linearTarget.height != height) linearTarget.resize(width, height);
         if (outputTarget == null) {
             outputTarget = new VulkanStorageColorTarget("Salt's XeSS Output", outputWidth, outputHeight, GpuFormat.RGBA16_FLOAT);
@@ -331,7 +331,7 @@ public final class VulkanSceneXessController {
             outputTarget.resize(outputWidth, outputHeight);
         }
         if (sceneTarget == null) {
-            sceneTarget = new TextureTarget(SCENE_TARGET_LABEL, width, height, true, colorFormat);
+            sceneTarget = new OwnedTextureTarget(SCENE_TARGET_LABEL, width, height, true, colorFormat);
             recordTargetChange("created", SCENE_TARGET_LABEL, sceneTarget, colorFormat);
         } else if (sceneTarget.width != width || sceneTarget.height != height) {
             int previousWidth = sceneTarget.width;
@@ -341,7 +341,7 @@ public final class VulkanSceneXessController {
         }
 
         if (motionVectorTarget == null) {
-            motionVectorTarget = new TextureTarget(MOTION_VECTOR_TARGET_LABEL, width, height, true, GpuFormat.RG16_FLOAT);
+            motionVectorTarget = new OwnedTextureTarget(MOTION_VECTOR_TARGET_LABEL, width, height, true, GpuFormat.RG16_FLOAT);
             recordTargetChange("created", MOTION_VECTOR_TARGET_LABEL, motionVectorTarget, GpuFormat.RG16_FLOAT);
         } else if (motionVectorTarget.width != width || motionVectorTarget.height != height) {
             int previousWidth = motionVectorTarget.width;
@@ -401,6 +401,12 @@ public final class VulkanSceneXessController {
         destroyResources();
     }
 
+    void releaseAfterIdle() {
+        clearFrameState();
+        retirement.reset();
+        destroyResources();
+    }
+
     private void destroyResources() {
         if (sceneTarget != null) VulkanParticleMotionRenderer.release();
         resetHistoryPending = true;
@@ -410,7 +416,8 @@ public final class VulkanSceneXessController {
             outputTarget = null;
         }
         if (sceneTarget != null) {
-            recordTargetChange("destroyed", SCENE_TARGET_LABEL, sceneTarget, sceneTarget.getColorTexture().getFormat());
+            if (sceneTarget.getColorTexture() != null)
+                recordTargetChange("destroyed", SCENE_TARGET_LABEL, sceneTarget, sceneTarget.getColorTexture().getFormat());
             sceneTarget.destroyBuffers();
             sceneTarget = null;
         }
@@ -421,7 +428,7 @@ public final class VulkanSceneXessController {
         }
     }
 
-    private void clearFrameState() {
+    void clearFrameState() {
         active = false;
         mainTarget = null;
     }

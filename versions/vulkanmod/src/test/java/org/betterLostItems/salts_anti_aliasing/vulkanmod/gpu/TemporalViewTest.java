@@ -16,8 +16,58 @@ class TemporalViewTest {
 
     TemporalViewTest() { config.mode = AntiAliasingMode.TAA; }
 
+    @Test void longPauseInvalidatesHistoryAtTheFirstFrameOverOneSecond() {
+        var time = new java.util.concurrent.atomic.AtomicLong(1);
+        var timed = new TemporalView(time::get);
+        for (long gap : new long[]{0L, 16_666_667L, 1_000_000_000L, 1_000_000_001L, 16_666_667L}) {
+            time.addAndGet(gap);
+            timed.prepare(world, camera, camera, config, 800, 600, 800);
+            timed.capture(projection, new Matrix4f(), 0, 0, 0, 0, 0, (float) Math.toRadians(70));
+            assertEquals(gap == 0 || gap > 1_000_000_000L, timed.resetHistory(), "gap " + gap);
+            timed.resolved();
+        }
+    }
+
+    @Test void vulkanReprojectionKeepsCameraMotionSeparateFromJitter() {
+        prepare();
+        view.depthRange(.05f, 256);
+        capture(0);
+        var first = new Matrix4f(view.current());
+        var firstJitter = view.nativeJitteredProjection();
+        view.resolved();
+
+        prepare();
+        view.depthRange(.05f, 256);
+        capture(.125);
+        assertFalse(view.resetHistory());
+        assertArrayEquals(first.get(new float[16]), view.currentArray(), 1e-6f);
+        assertArrayEquals(first.translate(.125f, 0, 0).get(new float[16]), view.previousArray(), 1e-6f);
+        assertNotEquals(firstJitter[8], view.nativeJitteredProjection()[8]);
+        assertNotEquals(firstJitter[9], view.nativeJitteredProjection()[9]);
+    }
+
     private void prepare() { view.prepare(world, camera, camera, config, 800, 600, 800); }
     private void capture(double x) { view.capture(projection, new Matrix4f(), x, 0, 0, 0, 0, (float) Math.toRadians(70)); }
+
+    @Test void sgsrKeepsTranslatedSkyStillAndAppliesTranslationToNearbyGeometry() {
+        config.mode = AntiAliasingMode.SGSR2_SUPER_RESOLUTION;
+        prepare(); capture(0); view.resolved();
+        prepare(); capture(.125);
+        var data = view.sgsrUniforms(1200, 900, 0);
+        assertEquals(192, data.remaining());
+        var point = new Vector3f(.25f, .1f, .5f);
+        float[] values = new float[16];
+        data.asFloatBuffer().get(values);
+        var solid = new Matrix4f().set(values).transformProject(new Vector3f(point));
+        data.position(128).asFloatBuffer().get(values);
+        var sky = new Matrix4f().set(values).transformProject(new Vector3f(point));
+        assertTrue(Math.abs(solid.x - point.x) > .01f);
+        assertEquals(point.x, sky.x, .00001f);
+        assertEquals(point.y, sky.y, .00001f);
+        view.disconnect();
+        assertFalse(view.captured());
+        assertTrue(view.resetHistory());
+    }
 
     @Test void matchesTheActualNegativeViewportAndForwardDepthConvention() {
         prepare(); capture(0);

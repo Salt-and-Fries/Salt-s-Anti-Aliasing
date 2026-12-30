@@ -1,0 +1,48 @@
+name: Portable FSR builds
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, ci/desktop-platforms]
+    paths: ['native/portable/**', 'native/fsr_bridge/src/**', '.github/workflows/portable.yml']
+  pull_request:
+    paths: ['native/portable/**', 'native/fsr_bridge/src/**', '.github/workflows/portable.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    name: FidelityFX (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-22.04, ubuntu-22.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: 29f979ee5aa58b7b005f805ea8df7a855c39ff37
+          persist-credentials: false
+          path: vulkan
+      - name: Fetch pinned AMD sources
+        run: |
+          git init sdk
+          git -C sdk remote add origin https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git
+          git -C sdk fetch --depth=1 --filter=blob:none origin c6efa6bf7f2027b3ec94f28578bb5965eabb9e55
+          git -C sdk sparse-checkout set sdk/src sdk/include ffx-api/src ffx-api/include
+          git -C sdk checkout --detach FETCH_HEAD
+      - name: Compile release libraries
+        run: python3 native/portable/build.py sdk dist --headers vulkan/include
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-${{ matrix.host }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 5

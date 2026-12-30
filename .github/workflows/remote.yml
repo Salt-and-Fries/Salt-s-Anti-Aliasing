@@ -11,10 +11,217 @@ concurrency:
   cancel-in-progress: true
 jobs:
   checks:
+    # The protected main branch requires the reusable job as "Hosted CI / Verify".
     name: Hosted CI
     uses: Salt-and-Fries/shared-ci/.github/workflows/validate.yml@aadfdce2a48cf920270fbfa8d3c1b270420ce341
     with:
       java: '25'
       gradle: 'wrapper'
+  targets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      versions: ${{ steps.matrix.outputs.versions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: matrix
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from tools.build_loaders import ROOT, properties, targets
+          print("versions=" + json.dumps(targets(properties(ROOT / "gradle.properties"))))
+          PY
+
+  modern:
+    name: Fabric + NeoForge ${{ matrix.minecraft }}
+    needs: targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        minecraft: ${{ fromJSON(needs.targets.outputs.versions) }}
+    env:
+      MC: ${{ matrix.minecraft }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: basic
+          validate-wrappers: true
+      - name: Prepare Vulkan validation and native tests on Linux
+        if: runner.os == 'Linux'
+        run: bash .github/ci/linux.sh
+      - name: Run Fabric tests and verify the release jar
+        timeout-minutes: 18
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Tested revision: $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          bash gradlew --no-daemon --max-workers=2 -PciMinecraft="$MC" ":$MC:common:check" ":$MC:fabric:check" ":$MC:fabric:gametestClasses"
+          mkdir -p build/libs
+          cp "versions/$MC/fabric/build/libs/salts-anti-aliasing-mc$MC-$(sed -n 's/^mod_version=//p' gradle.properties).jar" build/libs/
+      - name: Run NeoForge tests and compare both jars
+        timeout-minutes: 14
+        run: python tools/build_loaders.py --reuse-fabric --mc "$MC"
+      - name: Exercise the packaged 26.4.1 Fabric client in a Linux world
+        if: matrix.minecraft == '26.4.1'
+        timeout-minutes: 14
+        env:
+          ALSOFT_DRIVERS: "null"
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth flite1-dev
+          # Synchronization validation runs in the isolated FSR test above.
+          unset VK_INSTANCE_LAYERS VK_LAYER_ENABLES
+          xvfb-run -a bash gradlew --no-daemon --max-workers=2 -PciMinecraft="$MC" ":$MC:fabric:runPortableClientValidation"
+          mkdir -p ci-reports
+          cp "run/$MC/portable-validation/salts-validation-receipt.json" ci-reports/
+          cp -R "run/$MC/portable-validation/screenshots" ci-reports/
+          echo "Packaged Linux client passed 12 modes, including Off, and resource retirement." >> "$GITHUB_STEP_SUMMARY"
+      - name: Summarize tests and collect sanitized evidence
+        if: always() && !cancelled()
+        run: python .github/ci/reports.py "versions/$MC/fabric/build" "loaders/build/$MC"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && !cancelled()
+        with:
+          name: evidence-${{ matrix.minecraft }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ci-reports/
+          if-no-files-found: error
+          retention-days: 5
+      - name: Save verified jars
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jars-mc${{ matrix.minecraft }}
+          path: |
+            build/libs/*.jar
+            build/loader-libs/*.jar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+
+  legacy-client:
+    name: Packaged VulkanMod client with synchronization validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      MC: '26.1.2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          cache-provider: basic
+          validate-wrappers: true
+      - name: Install software Vulkan and a virtual X11 desktop
+        run: |
+          bash .github/ci/linux.sh
+          sudo apt-get install -y --no-install-recommends xvfb xauth openbox flite1-dev
+      - name: Check the distributable jar, shader accesses, mode changes and resource lifetimes
+        run: bash .github/ci/linux-vulkanmod.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && !cancelled()
+        with:
+          name: evidence-vulkanmod-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            build/validation/*.txt
+            run/26.1.2/packaged-validation/salts-validation-receipt.json
+            run/26.1.2/packaged-validation/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 5
+
+  desktop:
+    name: Desktop tests (${{ matrix.host }})
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 32
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [macos-15, macos-15-intel, ubuntu-24.04-arm]
+    env:
+      MC: '26.4.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          cache-provider: basic
+          validate-wrappers: true
+      - name: Prepare Vulkan validation and native tests on Linux
+        if: runner.os == 'Linux'
+        run: bash .github/ci/linux.sh
+      - name: Install pinned SwiftShader on macOS
+        if: runner.os == 'macOS'
+        run: bash .github/ci/macos.sh
+      - name: Compile real GLSL and exercise the VulkanMod renderer
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          unset VK_INSTANCE_LAYERS VK_LAYER_ENABLES
+          bash gradlew --no-daemon --max-workers=2 -PciMinecraft="$MC" -PgpuValidation="${GPU_VALIDATION:-false}" :common:check :vulkanmod:check
+      - name: Run modern renderer, configuration and native integration tests
+        if: always() && !cancelled()
+        run: bash gradlew --no-daemon --max-workers=2 -p loaders -Pmc="$MC" :test
+      - name: Collect desktop test evidence
+        if: always() && !cancelled()
+        run: python3 .github/ci/reports.py versions/vulkanmod/build "loaders/build/$MC"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && !cancelled()
+        with:
+          name: evidence-${{ matrix.host }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ci-reports/
+          if-no-files-found: error
+          retention-days: 5
+
+  windows:
+    # Shared code exercises a Windows-only executor and loads the x64 FSR JNI bridge.
+    name: Windows shader compiler and JNI
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      MC: '26.4.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: basic
+          validate-wrappers: true
+      - name: Exercise Windows-specific paths on x64
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw "Unexpected checkout" }
+          .\gradlew.bat --no-daemon -p loaders "-Pmc=$env:MC" :test --tests "*ShaderCompilationExecutorTest" --tests "*FsrBridgeContractTest"
+      - name: Collect Windows test evidence
+        if: always() && !cancelled()
+        run: python .github/ci/reports.py --require-all "loaders/build/$env:MC"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && !cancelled()
+        with:
+          name: evidence-windows-${{ github.sha }}-${{ github.run_attempt }}
+          path: ci-reports/
+          if-no-files-found: error
+          retention-days: 5
+
   gpu:
     uses: Salt-and-Fries/shared-ci/.github/workflows/gpu.yml@aadfdce2a48cf920270fbfa8d3c1b270420ce341

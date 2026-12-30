@@ -1,0 +1,93 @@
+{
+  "schema": 1,
+  "architecture": "windows-x86_64",
+  "libraries": {
+    "windows-x86_64/amd_fidelityfx_vk.dll": {
+      "abi": "FidelityFX 1.1.4 + Salt's presenter v1",
+      "exports": ["ffxCreateContext", "ffxDestroyContext", "ffxDispatch", "ffxConfigure", "ffxQuery", "saltsGetPresentStatisticsV1"]
+    },
+    "windows-x86_64/salts_fsr_bridge.dll": {
+      "abi": "FSR JNI 1",
+      "jni": "fsr.FsrNativeBridge",
+      "exports": [
+        "acquireNextFrameGenerationImageNative",
+        "createFrameGenerationSwapchainNative",
+        "destroyFrameGenerationSwapchainNative",
+        "disableFrameGenerationNative",
+        "discardPreparedFrameNative",
+        "evaluateFrameNative",
+        "flushDiagnosticCaptureNative",
+        "getFrameGenerationSwapchainImagesNative",
+        "initializeNative",
+        "isFrameGenerationSupportedNative",
+        "isFrameGenerationSwapchainActiveNative",
+        "isFrameGenerationSwapchainOwnedNative",
+        "isUpscalingSupportedNative",
+        "negotiateNative",
+        "presentFrameGenerationSwapchainNative",
+        "queryOptimalSettingsNative",
+        "readPresentStatisticsNative",
+        "releaseRenderResourcesNative",
+        "shutdownNative",
+        "waitForPresentsNative"
+      ]
+    },
+    "dlss/windows-x86_64/salts_dlss_bridge.dll": {
+      "abi": "DLSS JNI 6",
+      "jni": "dlss.DlssNativeBridge",
+      "layerExports": ["saltsLayerGetDeviceProcAddr", "saltsLayerGetInstanceProcAddr", "saltsLayerNegotiateLoaderLayerInterfaceVersion"],
+      "exports": [
+        "abiVersionNative",
+        "clearCompatibilityActiveNative",
+        "clearCompatibilityStatisticsNative",
+        "enableClearCompatibilityNative",
+        "estimatedVramBytesNative",
+        "evaluateNativeV3",
+        "initializeDeviceNative",
+        "isSupportedNative",
+        "preInitializeNative",
+        "presentNative",
+        "queryOptimalSettingsNative",
+        "releaseRenderResourcesNative",
+        "requirementsNative",
+        "shutdownNative"
+      ]
+    },
+    "xess/windows-x86_64/salts_xess_bridge.dll": {
+      "abi": "XeSS JNI 2",
+      "jni": "xess.XessNativeBridge",
+      "exports": [
+        "create",
+        "destroy",
+        "deviceRequirements",
+        "execute",
+        "instanceRequirements",
+        "load",
+        "settings"
+      ]
+    },
+    "xess/windows-x86_64/libxess.dll": {
+      "abi": "Intel XeSS 2.0.2",
+      "exports": [
+        "xessDestroyContext",
+        "xessGetOptimalInputResolution",
+        "xessGetVersion",
+        "xessVKBuildPipelines",
+        "xessVKCreateContext",
+        "xessVKExecute",
+        "xessVKGetRequiredDeviceExtensions",
+        "xessVKGetRequiredDeviceFeatures",
+        "xessVKGetRequiredInstanceExtensions",
+        "xessVKInit"
+      ]
+    }
+  },
+  "resources": [
+    "windows-x86_64/LICENSE-AMD-FidelityFX.txt",
+    "windows-x86_64/NOTICE.txt",
+    "dlss/windows-x86_64/LICENSE-Streamline.txt",
+    "xess/windows-x86_64/bundle.properties",
+    "xess/windows-x86_64/LICENSE-Intel-XeSS.txt",
+    "xess/windows-x86_64/third-party-programs.txt"
+  ]
+}

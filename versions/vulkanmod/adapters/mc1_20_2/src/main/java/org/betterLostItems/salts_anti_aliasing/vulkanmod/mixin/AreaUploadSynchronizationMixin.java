@@ -1,12 +1,16 @@
 package org.betterLostItems.salts_anti_aliasing.vulkanmod.mixin;
 
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.vulkanmod.render.chunk.AreaUploadManager;
 import net.vulkanmod.vulkan.DeviceManager;
 import net.vulkanmod.vulkan.queue.CommandPool;
 import net.vulkanmod.vulkan.queue.Queue;
+import org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.ArenaTransfers;
 import org.lwjgl.system.MemoryStack;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.lwjgl.vulkan.*;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -18,6 +22,7 @@ import static org.lwjgl.vulkan.VK10.*;
 /** Chunk arenas reuse byte ranges; order their batches with draws on the graphics queue. */
 @Mixin(value = AreaUploadManager.class, remap = false)
 abstract class AreaUploadSynchronizationMixin {
+    @Unique private final ArenaTransfers salts$transfers = new ArenaTransfers();
     @Shadow Queue queue;
 
     @Inject(method = "<init>", at = @At("RETURN"))
@@ -27,6 +32,7 @@ abstract class AreaUploadSynchronizationMixin {
             "Lnet/vulkanmod/vulkan/queue/Queue;beginCommands()Lnet/vulkanmod/vulkan/queue/CommandPool$CommandBuffer;"))
     private CommandPool.CommandBuffer salts$beforeUploadBatch(Queue owner, Operation<CommandPool.CommandBuffer> original) {
         var commands = original.call(owner);
+        salts$transfers.begin(commands.getHandle().address());
         try (var stack = MemoryStack.stackPush()) {
             var barrier = VkMemoryBarrier.calloc(1, stack);
             barrier.get(0).sType$Default().srcAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
@@ -48,5 +54,20 @@ abstract class AreaUploadSynchronizationMixin {
                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier, null, null);
         }
         return original.call(owner, commands);
+    }
+
+    // The stock duplicate check clears every destination immediately before recording
+    // the conflicting write. Defer ordering to the byte ranges at the actual copy.
+    @ModifyExpressionValue(method = "uploadAsync", at = @At(value = "INVOKE", target =
+            "Lit/unimi/dsi/fastutil/longs/LongOpenHashSet;add(J)Z"), require = 1)
+    private boolean salts$checkRangesInstead(boolean added) { return true; }
+
+    // Observe all six primitive/handle arguments without allocating a boxed argument array.
+    @ModifyArg(method = "uploadAsync", at = @At(value = "INVOKE", target =
+            "Lnet/vulkanmod/vulkan/queue/TransferQueue;uploadBufferCmd(Lorg/lwjgl/vulkan/VkCommandBuffer;JJJJJ)V"), index = 5, require = 1)
+    private long salts$orderCopy(VkCommandBuffer commands, long source, long sourceOffset,
+                                 long destination, long destinationOffset, long bytes) {
+        salts$transfers.beforeCopy(commands, source, sourceOffset, destination, destinationOffset, bytes);
+        return bytes;
     }
 }

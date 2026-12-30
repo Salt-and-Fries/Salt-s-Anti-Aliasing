@@ -1,0 +1,32 @@
+{
+  "abi": 1,
+  "revision": "f877a75e09e94a6441555ea414807e68b179c926",
+  "run": "https://github.com/Salt-and-Fries/Salt-s-Anti-Aliasing/actions/runs/52681140148",
+  "shaders": "f5ffea41d38ee978a07e102d08b0900e5eafc94cd2a96f83c2336b96fc97b9c3",
+  "sdk": "c6efa6bf7f2027b3ec94f28578bb5965eabb9e55",
+  "inputs": {
+    "native/fsr_bridge/patches/fidelityfx-1.1.4-vulkan-correctness.patch": "eb2cbd558de868a25a70c567fd467dcf6e128a3d1357cd0cc3035a617e761323",
+    "native/fsr_bridge/src/present_capture.h": "79edcd5bb0c842854956694cb48624d3a0c2817929ebdcc06f41bb5b550a313e",
+    "native/fsr_bridge/src/salts_fsr_bridge.cpp": "f540fb950081dfc11e4d4f4f9efd0e897ade45b0b8944bd4f4ce3f3ed11db67e",
+    "native/portable/api.patch": "bcf76e0f86889cebfea91dfd04e6a69dd0c7860eddda7825df325498ab616030",
+    "native/portable/bridge.patch": "fb4b61ede4c155f28e9b1a5c1b3a35ad642db3de233f2550dc3bc2d2a84fbb40",
+    "native/portable/build.py": "349abacf6eab94e8abcbb0ee3897877c3713c178187bdb02f3cc4aacd4106cec",
+    "native/portable/compat.h": "9774907897ef4d4c977a4552e2fd5cf40915048559da981bac7a10a89a429e2f",
+    "native/portable/dispatch.h": "2cf1de083a614602b5ec6d304f6dbb97a0645ce69153c8be24d09822659c9c39",
+    "native/portable/pack_shaders.py": "f11e22c290b2b3f4ce7aa77043227b26330b85a51d72db7282c9b3af89012d20",
+    "native/portable/providers.cpp": "c88f8242c5b876a9aea0cfd527df41a647cd47548bc6cf9fc3aa80e33d2cf0a3",
+    "native/portable/sdk.patch": "62053f78281cf19c6a9bb62747deb17c26805b68700fb690c7985854bf9d2c9e"
+  },
+  "outputs": {
+    "native/redist/linux-x86_64/libsalts_fsr_bridge.so": "929eb7ef4a0a8b1eb3cc327ce199caea3b4708e4130cf7d72f7882bd963cecc8",
+    "native/redist/linux-x86_64/libamd_fidelityfx_vk.so": "c57a9a3005005b94093423c318dbbfd84cb1acc26938634f4906cbc026d8525c",
+    "native/redist/linux-arm64/libsalts_fsr_bridge.so": "92c4653d308f06a8aa484974155ca6b1980a567ef48e6203194015dfc4c979e4",
+    "native/redist/linux-arm64/libamd_fidelityfx_vk.so": "d910582e3bb2e287c2f4073d3c7bb9ac8b59189a9316342a331146f2a40e6f83",
+    "native/redist/macos-arm64/libsalts_fsr_bridge.dylib": "266de8261d1efaef44d8c83ebd4b1a5d5f6261408a4ccec576124a4f263cd24f",
+    "native/redist/macos-arm64/libamd_fidelityfx_vk.dylib": "d414ffd6fabb0f2925fe6105a48c6974e4620cfa6c6edf229f23ffda1f71fc98",
+    "native/redist/macos-x86_64/libsalts_fsr_bridge.dylib": "f7f9fba28aac4e5a2ff7bb23a12f8426a3084bc578fde3488bdffca8d2b7bd42",
+    "native/redist/macos-x86_64/libamd_fidelityfx_vk.dylib": "13cf16c514ed5818c6f10a5928d50de1cdb215d21a09a357a24237949198b1d0",
+    "native/redist/portable/NOTICE.txt": "d6749d6d0d9691234b60dc7224e6aa89f1d8da67801c44ddac0d51f2494101ca",
+    "native/redist/portable/LICENSE-xplane-fsr3.txt": "9074a87e27653cfd8a7ff30a521ee8c759517e338c3f8b6b9feb916156a50b01"
+  }
+}

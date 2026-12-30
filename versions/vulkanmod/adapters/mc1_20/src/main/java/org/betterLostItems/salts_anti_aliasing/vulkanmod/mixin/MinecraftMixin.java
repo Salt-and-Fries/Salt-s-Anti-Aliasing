@@ -10,6 +10,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(Minecraft.class)
 abstract class MinecraftMixin {
+    @Inject(method = "tick", at = @At("HEAD"))
+    private void salts$releaseWorld(org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        if (Minecraft.getInstance().level == null) SaltsVulkanModClient.disconnect();
+    }
+
     @Inject(method = {"stop", "close"}, at = @At("HEAD"))
     private void salts$flushMetrics(org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         var runtime = org.betterLostItems.salts_anti_aliasing.client.SaltsAntiAliasingClient.runtimeOrNull();

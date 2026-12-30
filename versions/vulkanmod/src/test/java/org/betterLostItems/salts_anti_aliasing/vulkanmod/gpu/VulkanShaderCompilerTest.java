@@ -8,6 +8,14 @@ import org.lwjgl.util.shaderc.Shaderc;
 import static org.junit.jupiter.api.Assertions.*;
 
 class VulkanShaderCompilerTest {
+    @Test void activeIncludesDiagnoseCyclesButCompletedIncludesDeduplicate() {
+        var error = assertThrows(IllegalArgumentException.class, () -> VulkanShaderCompiler.source("fixtures/root"));
+        assertTrue(error.getMessage().contains("cycle"));
+        assertTrue(error.getMessage().contains("fixtures/a"));
+        String expanded = VulkanShaderCompiler.source("fixtures/diamond");
+        assertEquals(1, expanded.lines().filter(line -> line.equals("shared")).count());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"dlss_motion_vectors", "edge_debug", "fsr1_upscale", "fsr_linear_to_srgb",
             "fsr_motion_vectors", "fsr_srgb_to_linear", "fsr_decode_pair", "fsr_temporal_masks", "fxaa",

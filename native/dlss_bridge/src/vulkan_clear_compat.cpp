@@ -198,6 +198,9 @@ EvaluationScope::EvaluationScope() { ++evaluation_depth; }
 EvaluationScope::~EvaluationScope() { --evaluation_depth; }
 uint64_t barrier_count() { return barriers.load(); }
 uint64_t device_count() { return devices_created.load(); }
+bool attached(void* device) {
+    return device && device_dispatch(dispatch_key(device)).barrier != nullptr;
+}
 bool enable_layer(const std::wstring& directory) {
     // These changes affect this game process only. Preserve existing layer search paths
     // and validation/overlay layers, placing us before validation so it sees the repair.

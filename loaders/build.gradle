@@ -1,0 +1,140 @@
+plugins {
+    id 'net.neoforged.moddev' version '2.0.150'
+}
+
+def repo = projectDir.parentFile
+def pins = new Properties()
+new File(repo, 'gradle.properties').withInputStream { pins.load(it) }
+def mc = providers.gradleProperty('mc').getOrElse(pins.minecraft_version)
+def supported = pins.built_in_vulkan_targets.split(',').toList()
+if (!supported.contains(mc)) {
+    throw new GradleException("NeoForge requires built-in Vulkan. Supported Minecraft versions: " + supported.join(', '))
+}
+def adapter = pins.getProperty('adapter_' + mc.replace('.', '_'), mc)
+def neoVersion = pins['neoforge_version_' + mc.replace('.', '_')]
+if (!neoVersion) throw new GradleException("Missing NeoForge version for Minecraft $mc")
+group = pins.maven_group
+version = pins.mod_version
+layout.buildDirectory.set(file("build/$mc"))
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+base.archivesName = "${pins.archives_base_name}-neoforge-mc$mc"
+
+neoForge {
+    version = neoVersion
+    runs {
+        client {
+            client()
+            gameDirectory = new File(repo, "run/neoforge/$mc")
+            if (project.hasProperty('smokeWorld')) {
+                programArguments.addAll('--quickPlaySingleplayer', project.property('smokeWorld').toString())
+            }
+            if (project.hasProperty('dlssRuntimeDirectory')) {
+                systemProperty 'salts.dlss.pluginPath', new File(repo, project.property('dlssRuntimeDirectory')).absolutePath
+            }
+            programArguments.addAll('--graphicsBackend', 'VULKAN', '--width', '1280', '--height', '720')
+        }
+    }
+    mods {
+        salts_anti_aliasing { sourceSet sourceSets.main }
+    }
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.caffeinemc.net/releases' }
+    maven { url = 'https://api.modrinth.com/maven' }
+}
+
+def pearl = adapter != '26.2'
+def pin = { key -> pins[mc == pins.minecraft_version ? key : key + '_' + mc.replace('.', '_')] }
+dependencies {
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
+    def sodium = "net.caffeinemc:sodium-fabric-api:${pin('sodium_api_version')}"
+    compileOnly sodium
+    testImplementation sodium
+    if (pearl) {
+        def irisId = pins['neoforge_iris_' + adapter.replace('.', '_')]
+        if (!irisId) throw new GradleException("Missing NeoForge Iris build for $mc")
+        def iris = "maven.modrinth:iris:$irisId"
+        compileOnly iris
+        testImplementation iris
+    }
+}
+
+def source = { path -> new File(repo, "versions/$path") }
+sourceSets {
+    main {
+        java.srcDirs = ['src/main/java', "$adapter/java",
+                        source('common/src/main/java'), source('fabric-shared/src/main/java'),
+                        source('modern/src/client/java')]
+        resources.srcDirs = ['src/main/resources', "$adapter/resources", source('common/src/main/resources'),
+                             source("$mc/common/src/main/resources")]
+        for (String component in (pearl ? ["$adapter/fabric", 'renderpearl'] : ["$adapter/fabric"])) {
+            for (String part in ['main', 'client']) {
+                java.srcDir source("$component/src/$part/java")
+                resources.srcDir source("$component/src/$part/resources")
+            }
+        }
+        if (adapter != '26.4') java.srcDir source('modern/legacy-ui/client/java')
+        java.exclude { element ->
+            element.file.toPath().startsWith(source('').toPath()) &&
+                    element.name in ['SaltsAntiAliasing.java', 'SaltsAntiAliasingClient.java']
+        }
+        java.exclude '**/compat/modmenu/**', '**/SaltsAntiAliasingDataGenerator.java'
+        resources.exclude 'fabric.mod.json', 'salts_anti_aliasing.mixins.json'
+    }
+    test {
+        compileClasspath += sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.runtimeClasspath
+        java.srcDirs = [source('modern/src/test/java'), source("$adapter/fabric/src/test/java")]
+        if (pearl) java.srcDir source('renderpearl/src/test/java')
+    }
+}
+
+processResources {
+    from(new File(repo, 'native/redist')) { into 'assets/salts_anti_aliasing/native' }
+    def parameters = [version: project.version, minecraft: mc,
+                      loaderMixins: '[[mixins]]\nconfig="salts_anti_aliasing.' +
+                              (pearl ? 'iris' : 'window') + '.mixins.json"']
+    inputs.properties parameters
+    filesMatching('META-INF/neoforge.mods.toml') { expand parameters }
+    if (adapter == '26.4') {
+        filesMatching('assets/salts_anti_aliasing/post_effect/*.json') {
+            filter { line -> line.replace('minecraft:core/screenquad', 'minecraft:core/screentriangle') }
+        }
+    }
+}
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+// Mojang doesn't publish the linux-arm64 native classifiers. Resolve just the
+// ABI-matched upstream natives separately so NeoForge keeps its Mojang Java classes.
+if (System.getProperty('os.name') == 'Linux' && System.getProperty('os.arch') in ['aarch64', 'arm64']) {
+    def armNatives = configurations.create('linuxArmTestNatives') { transitive = false }
+    def modules = ['lwjgl', 'lwjgl-jemalloc', 'lwjgl-shaderc', 'lwjgl-vma']
+    // ModDev adds Mojang's Maven repository first, which has the module POM
+    // but no ARM64 artifacts. Resolve these exact upstream releases from Central.
+    def upstreamLwjgl = repositories.mavenCentral { name = 'LwjglArmCentral' }
+    repositories.exclusiveContent {
+        forRepositories(upstreamLwjgl)
+        filter { modules.each { lib -> includeVersion('org.lwjgl', lib, '3.4.3') } }
+    }
+    modules.each { lib ->
+        dependencies.add(armNatives.name, "org.lwjgl:$lib:3.4.3:natives-linux-arm64")
+    }
+    tasks.named('test') { classpath += armNatives }
+}
+
+test {
+    useJUnitPlatform()
+    def testVulkan = providers.environmentVariable('SALTS_TEST_VULKAN_LIBRARY').orNull
+    if (testVulkan) systemProperty 'org.lwjgl.vulkan.libname', testVulkan
+    systemProperty 'salts.test.minecraft', mc
+    systemProperty 'salts.test.loader', 'neoforge'
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+}
+
+if (project.hasProperty('smokeWorld')) sourceSets.main.java.srcDir 'smoke/java'
+jar {
+    from(new File(repo, 'LICENSE.txt')) { rename { 'LICENSE.txt_salts-anti-aliasing' } }
+    exclude '**/smoke/**'
+}

@@ -80,7 +80,7 @@ public final class VulkanGraphicsPass implements AutoCloseable {
             createPipeline(stack, fragment);
             nearest = createSampler(stack, VK_FILTER_NEAREST);
             linear = createSampler(stack, VK_FILTER_LINEAR);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
             close(); throw e;
         }
     }
@@ -207,11 +207,15 @@ public final class VulkanGraphicsPass implements AutoCloseable {
         var resources = frame.next(this);
         if (vertices != null) {
             if (vertices.remaining() > resources.vertexCapacity) {
+                // The old slot is fenced, but an allocation failure must not publish a dead buffer.
+                int capacity = Integer.highestOneBit(vertices.remaining() - 1) << 1;
+                if (capacity <= 0) capacity = vertices.remaining();
+                var next = new VulkanHostBuffer(context, capacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
                 if (resources.vertices != null) resources.vertices.close();
-                resources.vertexCapacity = Integer.highestOneBit(vertices.remaining()) << 1;
-                resources.vertices = new VulkanHostBuffer(context, resources.vertexCapacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+                resources.vertices = next;
+                resources.vertexCapacity = capacity;
             }
-            resources.vertices.write(vertices);
+            resources.vertices.writeVertices(vertices);
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             var writes = VkWriteDescriptorSet.calloc(reflection.descriptors().size(), stack);
@@ -226,6 +230,10 @@ public final class VulkanGraphicsPass implements AutoCloseable {
                     if (input == null) throw new IllegalArgumentException("Missing sampled input " + descriptor.name());
                     if (outputs.stream().anyMatch(output -> output.image == input.image().image))
                         throw new IllegalArgumentException("Pass reads and writes the same image");
+                    if ((input.image().usage & VK_IMAGE_USAGE_SAMPLED_BIT) == 0)
+                        throw new IllegalArgumentException("Image lacks sampled usage for " + descriptor.name());
+                    if (input.linear() && (input.image().formatFeatures() & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) == 0)
+                        throw new IllegalArgumentException("Image does not support linear filtering for " + descriptor.name());
                     input.image().transition(commands, VK_IMAGE_LAYOUT_GENERAL);
                     imageInfos.get(i).imageView(frame.sampledView(context, input.image())).imageLayout(VK_IMAGE_LAYOUT_GENERAL)
                             .sampler(input.linear() ? linear : nearest);
@@ -248,22 +256,27 @@ public final class VulkanGraphicsPass implements AutoCloseable {
             var begin = VkRenderPassBeginInfo.calloc(stack).sType$Default().renderPass(renderPass).framebuffer(framebuffer);
             begin.renderArea().offset().set(0, 0); begin.renderArea().extent().set(width, height);
             vkCmdBeginRenderPass(commands, begin, VK_SUBPASS_CONTENTS_INLINE);
-            var viewport = VkViewport.calloc(1, stack).x(0).y(0).width(width).height(height).minDepth(0).maxDepth(1);
-            var scissor = VkRect2D.calloc(1, stack); scissor.offset().set(0, 0); scissor.extent().set(width, height);
-            vkCmdSetViewport(commands, 0, viewport); vkCmdSetScissor(commands, 0, scissor);
-            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, stack.longs(resources.set), null);
-            if (vertices != null) vkCmdBindVertexBuffers(commands, 0, stack.longs(resources.vertices.buffer), stack.longs(0));
-            vkCmdDraw(commands, vertices == null ? 3 : vertices.remaining() / vertexStride, 1, 0, 0);
-            vkCmdEndRenderPass(commands);
+            try {
+                var viewport = VkViewport.calloc(1, stack).x(0).y(0).width(width).height(height).minDepth(0).maxDepth(1);
+                var scissor = VkRect2D.calloc(1, stack); scissor.offset().set(0, 0); scissor.extent().set(width, height);
+                vkCmdSetViewport(commands, 0, viewport); vkCmdSetScissor(commands, 0, scissor);
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, stack.longs(resources.set), null);
+                if (vertices != null) vkCmdBindVertexBuffers(commands, 0, stack.longs(resources.vertices.buffer), stack.longs(0));
+                vkCmdDraw(commands, vertices == null ? 3 : vertices.remaining() / vertexStride, 1, 0, 0);
+            } finally {
+                vkCmdEndRenderPass(commands);
+            }
         }
     }
+
+    List<SpirvReflection.Descriptor> descriptors() { return reflection.descriptors(); }
 
     DrawResources newDrawResources() { return new DrawResources(); }
 
     final class DrawResources implements AutoCloseable {
         long pool, set, framebuffer;
-        long[] attachmentViews;
+        List<VulkanImageResource> attachments = List.of();
         final Map<String, VulkanHostBuffer> uniforms = new LinkedHashMap<>();
         VulkanHostBuffer vertices;
         int vertexCapacity;
@@ -285,19 +298,23 @@ public final class VulkanGraphicsPass implements AutoCloseable {
                 set = handle.get(0);
                 for (var descriptor : reflection.descriptors()) if (descriptor.kind() == SpirvReflection.Kind.UNIFORM_BUFFER)
                     uniforms.put(descriptor.name(), new VulkanHostBuffer(context, descriptor.bytes(), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT));
-            } catch (RuntimeException e) { close(); throw e; }
+            } catch (RuntimeException | Error e) { close(); throw e; }
         }
 
         long framebuffer(MemoryStack stack, List<VulkanImageResource> images, int width, int height) {
-            long[] views = images.stream().mapToLong(image -> image.view).toArray();
-            if (framebuffer != 0 && Arrays.equals(views, attachmentViews)) return framebuffer;
+            // Raw view handles can be reused after a swapchain or image is retired. Resource
+            // instances identify an owned lifetime, while newly borrowed views rebuild safely.
+            if (framebuffer != 0 && attachments.equals(images)) return framebuffer;
+            var views = stack.mallocLong(images.size());
+            for (int i = 0; i < images.size(); i++) views.put(i, images.get(i).view);
             if (framebuffer != 0) vkDestroyFramebuffer(context.device(), framebuffer, null);
             framebuffer = 0;
             var info = VkFramebufferCreateInfo.calloc(stack).sType$Default().renderPass(renderPass)
-                    .pAttachments(stack.longs(views)).width(width).height(height).layers(1);
+                    .pAttachments(views).width(width).height(height).layers(1);
             var handle = stack.mallocLong(1);
             VulkanContext.check(vkCreateFramebuffer(context.device(), info, null, handle), "Create pass framebuffer");
-            framebuffer = handle.get(0); attachmentViews = views;
+            framebuffer = handle.get(0);
+            attachments = List.copyOf(images);
             return framebuffer;
         }
 
@@ -308,6 +325,7 @@ public final class VulkanGraphicsPass implements AutoCloseable {
             if (framebuffer != 0) vkDestroyFramebuffer(context.device(), framebuffer, null);
             if (pool != 0) vkDestroyDescriptorPool(context.device(), pool, null);
             framebuffer = pool = set = 0;
+            attachments = List.of();
         }
     }
 

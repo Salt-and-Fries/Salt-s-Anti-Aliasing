@@ -23,8 +23,17 @@ public final class VulkanMsaaPipelineVariants {
     private static final Map<RenderPipeline, Map<VariantKey, RenderPipeline>> VARIANTS = new IdentityHashMap<>();
     private static final Map<String, VariantKey> NATIVE_VARIANTS = new ConcurrentHashMap<>();
 
-    private VulkanMsaaPipelineVariants() {
+    private VulkanMsaaPipelineVariants() {}
+
+    /** Called after the resource reload future completes, or after device drain. */
+    public static void clearVariants() {
+        VARIANTS.clear();
+        NATIVE_VARIANTS.clear();
+        VulkanAttachmentPipelineVariants.clearVariants();
+        VulkanTextureDetail.clearVariants();
     }
+
+    static int sourceCount() { return VARIANTS.size(); }
 
     /** Reads immutable variant metadata on the asynchronous pipeline compilation thread. */
     public static int nativeSampleCount(String pipelineName, int originalSamples) {

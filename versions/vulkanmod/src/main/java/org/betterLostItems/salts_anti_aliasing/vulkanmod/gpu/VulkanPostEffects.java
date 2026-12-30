@@ -17,9 +17,14 @@ import static org.lwjgl.vulkan.VK10.*;
 public final class VulkanPostEffects implements AutoCloseable {
     private final VulkanContext context;
     private final VulkanFrameResources[] frames;
+    private final VulkanFrameResources[] opaqueFrames;
     private final Map<String, VulkanGraphicsPass> pipelines = new LinkedHashMap<>();
     private final Map<String, VulkanImageResource> targets = new LinkedHashMap<>();
-    private String dimensions;
+    private record WorkingSet(AntiAliasingMode mode, int width, int height, int outWidth, int outHeight,
+                              int format, RenderTuning.SpatialAa preAa, float inputScale, boolean edges,
+                              RenderTuning.DebugView debug, boolean motion) {}
+    private WorkingSet dimensions;
+    private ByteBuffer sgsrParameters;
     private VkCommandBuffer commands;
     private VulkanFrameResources frame;
     private AntiAliasingConfig config;
@@ -38,6 +43,8 @@ public final class VulkanPostEffects implements AutoCloseable {
     private java.util.function.Consumer<DebugSample> debugConsumer;
     private final DebugReadback[] debugReadbacks;
     private int debugFrames;
+    private float uploadedSharpenStrength;
+    public float uploadedSharpenStrength() { return uploadedSharpenStrength; }
     private static final class DebugReadback implements AutoCloseable {
         VulkanHostBuffer buffer; int width, height; AntiAliasingMode mode; boolean pending;
         public void close() { if (buffer != null) buffer.close(); buffer = null; pending = false; }
@@ -53,6 +60,7 @@ public final class VulkanPostEffects implements AutoCloseable {
     public VulkanPostEffects(VulkanContext context, int framesInFlight) {
         this.context = context;
         frames = new VulkanFrameResources[framesInFlight];
+        opaqueFrames = new VulkanFrameResources[framesInFlight];
         Arrays.setAll(frames, index -> new VulkanFrameResources());
         debugReadbacks = new DebugReadback[framesInFlight];
         Arrays.setAll(debugReadbacks, index -> new DebugReadback());
@@ -61,9 +69,16 @@ public final class VulkanPostEffects implements AutoCloseable {
     public void apply(VkCommandBuffer commands, int frameIndex, AntiAliasingConfig config,
                       VulkanImageResource scene, VulkanImageResource sceneDepth, VulkanImageResource destination,
                       TemporalView temporal) {
-        String next = scene.width + ":" + scene.height + ":" + destination.width + ":" + destination.height
-                + ":" + config.spatialAa() + ":" + config.inputScale();
-        if (!next.equals(dimensions)) { releaseTargets(); dimensions = next; }
+        var next = new WorkingSet(config.mode, scene.width, scene.height, destination.width, destination.height,
+                destination.format, config.spatialAa(), config.inputScale(),
+                config.debugViewsEnabled, config.tuning.debugView, config.tuning.entityMotion);
+        if (dimensions != null && !next.equals(dimensions)) {
+            releaseTargets();
+            if (temporal != null) temporal.historyReplaced();
+        }
+        dimensions = next;
+        sgsrParameters = null;
+        uploadedSharpenStrength = 0;
         if (!config.mode.usesFsrQualityControl()) fsrHistory = -1;
         this.commands = commands; this.config = config; this.frame = frames[frameIndex]; this.temporal = temporal;
         outputWidth = destination.width; outputHeight = destination.height;
@@ -113,7 +128,7 @@ public final class VulkanPostEffects implements AutoCloseable {
             color = draw("edge_debug", "debug_edges", outputWidth, outputHeight,
                     Map.of("InSampler", sample(color, true), "DepthSampler", sample(sceneDepth, false)));
         }
-        if (color.image != destination.image) VulkanImageOps.blit(commands, color, destination, false);
+        if (color.image != destination.image) copyColor(color, destination);
         if (config.usesHistoryBuffers()) temporal.resolved();
     }
 
@@ -134,9 +149,13 @@ public final class VulkanPostEffects implements AutoCloseable {
                 Map.of("CurrentSampler", sample(color, true), "CurrentDepthSampler", sample(depth, false),
                         "MotionSampler", sample(motion, false), "HistorySampler", sample(history, true),
                         "HistoryDepthSampler", sample(historyDepth, false)));
-        VulkanImageOps.blit(commands, resolved, history, false);
-        VulkanImageOps.blit(commands, depth, historyDepth, false);
-        return draw("taa_display", "taa_display", color.width, color.height, Map.of("InSampler", sample(resolved, true)));
+        var display = draw("taa_display", "taa_display", color.width, color.height, Map.of("InSampler", sample(resolved, true)));
+        // Both pairs have identical formats. Rotate color and its corresponding depth together.
+        targets.put("taa_history_color", resolved);
+        targets.put("taa_resolve", history);
+        targets.put("taa_history_depth", depth);
+        targets.put("canonical_depth", historyDepth);
+        return display;
     }
 
     private VulkanImageResource canonicalDepth(VulkanImageResource source) {
@@ -162,12 +181,12 @@ public final class VulkanPostEffects implements AutoCloseable {
                 Map.of("InputSampler", sample(color, false))) : color;
         var output = target(linear ? "native_linear_output" : "native_sdr_output", outputWidth, outputHeight,
                 linear ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
-        var reactive = target("native_reactive", color.width, color.height, VK_FORMAT_R8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
-        var transparency = target("native_transparency", color.width, color.height, VK_FORMAT_R8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
-        var hudless = target("native_hudless", outputWidth, outputHeight, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
+        VulkanImageResource reactive = null, transparency = null, hudless = null;
         var presentationDepth = depth;
         var presentationMotion = motion;
-        if (config.mode.usesFsrFrameGeneration()) {
+        boolean interpolate = config.mode.usesFsrFrameGeneration() && config.tuning.debugView == RenderTuning.DebugView.NONE;
+        if (interpolate) {
+            hudless = target("native_hudless", outputWidth, outputHeight, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
             presentationDepth = target("fg_depth", depth.width, depth.height, depth.format, VK_IMAGE_ASPECT_DEPTH_BIT);
             presentationMotion = target("fg_motion", motion.width, motion.height, motion.format, VK_IMAGE_ASPECT_COLOR_BIT);
             VulkanImageOps.blit(commands, depth, presentationDepth, false);
@@ -175,9 +194,11 @@ public final class VulkanPostEffects implements AutoCloseable {
             presentationDepth.synchronize(commands, VK_IMAGE_LAYOUT_GENERAL);
             presentationMotion.synchronize(commands, VK_IMAGE_LAYOUT_GENERAL);
         }
-        VulkanImageResource opaqueInput = input;
+        VulkanImageResource opaqueInput = null;
         if (config.mode.usesFsrQualityControl()) {
             if (opaque == null) throw new IllegalStateException("FSR opaque scene capture did not run");
+            reactive = target("native_reactive", color.width, color.height, VK_FORMAT_R8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
+            transparency = target("native_transparency", color.width, color.height, VK_FORMAT_R8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
             opaqueInput = draw("fsr_srgb_to_linear", "native_opaque_linear_" + write, color.width, color.height,
                     Map.of("InputSampler", sample(opaque, false)));
             // A new scene or camera cut uses the current inputs for both sampler pairs.
@@ -191,20 +212,21 @@ public final class VulkanPostEffects implements AutoCloseable {
                             "MotionVectorSampler", sample(motion, false)),
                             Map.of("FsrTemporalMaskConfig", temporal.maskUniforms(config)));
             debugReactive = reactive;
-        } else {
-            reactive.clear(commands, 0, 0, 0, 0); transparency.clear(commands, 0, 0, 0, 0);
         }
         nativeSdkBarrier();
-        vendor.evaluate(new VendorUpscaler.Frame(context, commands, config, temporal, input, depth, motion, output,
-                opaqueInput, reactive, transparency, hudless, presentationDepth, presentationMotion));
-        if (config.mode.usesFsrQualityControl()) fsrHistory = write;
-        nativeSdkBarrier();
+        try {
+            vendor.evaluate(new VendorUpscaler.Frame(context, commands, config, temporal, input, depth, motion, output,
+                    opaqueInput, reactive, transparency, hudless, presentationDepth, presentationMotion));
+        } finally {
+            nativeSdkBarrier();
+        }
         var display = linear ? draw("fsr_linear_to_srgb", "native_display", outputWidth, outputHeight,
                 Map.of("InputSampler", sample(output, false))) : output;
-        if (config.mode.usesFsrFrameGeneration()) {
-            VulkanImageOps.blit(commands, display, hudless, false);
+        if (interpolate) {
+            copyColor(display, hudless);
             hudless.synchronize(commands, VK_IMAGE_LAYOUT_GENERAL);
         }
+        if (config.mode.usesFsrQualityControl()) fsrHistory = write;
         return display;
     }
 
@@ -246,7 +268,7 @@ public final class VulkanPostEffects implements AutoCloseable {
         var pass = pipelines.computeIfAbsent("sgsr2_upscale", name -> new VulkanGraphicsPass(context, name, write.format));
         pass.draw(commands, frame, List.of(write),
                 Map.of("PrevOutput", sample(read, true), "MotionDepthClipAlphaBuffer", sample(motionDepth, false), "InputColor", sample(linear, false)),
-                Map.of("Params", temporal.sgsrUniforms(outputWidth, outputHeight, stillFrames)));
+                Map.of("Params", sgsrParameters()));
         readSgsrHistory ^= 1;
         return draw("fsr_linear_to_srgb", "sgsr2_display", outputWidth, outputHeight, Map.of("InputSampler", sample(write, false)));
     }
@@ -278,10 +300,15 @@ public final class VulkanPostEffects implements AutoCloseable {
                 name -> VulkanGraphicsPass.particles(context, motion.format, sgsr));
         for (var batch : particles) {
             int previousLayout = batch.atlas().layout();
-            pass.draw(commands, frame, List.of(motion, particleDepth), Map.of("SceneDepthSampler", sample(depth, false),
-                            "ParticleAtlas", sample(batch.atlas(), true)),
-                    Map.of("ParticleMotionConfig", temporal.geometryUniforms()), batch.vertices());
-            batch.atlas().transition(commands, previousLayout);
+            if (previousLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+                throw new IllegalStateException("Particle atlas contents are unavailable");
+            try {
+                pass.draw(commands, frame, List.of(motion, particleDepth), Map.of("SceneDepthSampler", sample(depth, false),
+                                "ParticleAtlas", sample(batch.atlas(), true)),
+                        Map.of("ParticleMotionConfig", temporal.geometryUniforms()), batch.vertices());
+            } finally {
+                batch.atlas().transition(commands, previousLayout);
+            }
         }
     }
 
@@ -296,7 +323,7 @@ public final class VulkanPostEffects implements AutoCloseable {
     private void captureDebug(VulkanImageResource source, DebugReadback readback) {
         var reduced = target("debug_readback", Math.max(1, outputWidth / 4), Math.max(1, outputHeight / 4),
                 VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
-        VulkanImageOps.blit(commands, source, reduced, false);
+        copyColor(source, reduced);
         int bytes = Math.multiplyExact(Math.multiplyExact(reduced.width, reduced.height), 4);
         if (readback.buffer == null) readback.buffer = new VulkanHostBuffer(context, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         reduced.transition(commands, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -305,14 +332,76 @@ public final class VulkanPostEffects implements AutoCloseable {
             copy.imageSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0).layerCount(1);
             copy.imageExtent().set(reduced.width, reduced.height, 1);
             vkCmdCopyImageToBuffer(commands, reduced.image, reduced.layout(), readback.buffer.buffer, copy);
+            readback.buffer.prepareHostRead(commands);
         }
         readback.width = reduced.width; readback.height = reduced.height; readback.mode = config.mode; readback.pending = true;
     }
 
+    public void restoreColor(VkCommandBuffer commands, int frameIndex, VulkanImageResource source, VulkanImageResource destination) {
+        if (this.frame != frames[frameIndex] || this.commands != commands) {
+            this.commands = commands;
+            this.frame = frames[frameIndex];
+            this.frame.beginAfterFence();
+        }
+        copyColor(source, destination);
+    }
+
+    /** A post-effect change can release its own arenas later in this very command buffer. */
+    public boolean captureOpaque(VkCommandBuffer commands, int slot, VulkanImageResource source, VulkanImageResource destination) {
+        if (opaque != null) return false;
+        try {
+            if (VulkanImageOps.operation(source, destination, false) == VulkanImageOps.Operation.DRAW) {
+                if (opaqueFrames[slot] == null) opaqueFrames[slot] = new VulkanFrameResources();
+                opaqueFrames[slot].beginAfterFence();
+                drawColorCopy(commands, opaqueFrames[slot], source, destination);
+            } else {
+                VulkanImageOps.blit(commands, source, destination, false);
+            }
+            opaque = destination;
+            return true;
+        } finally {
+            source.transition(commands, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        }
+    }
+
+    /** Handles surfaces without TRANSFER_DST, non-blittable formats and unfilterable source images. */
+    private void copyColor(VulkanImageResource source, VulkanImageResource destination) {
+        if (source.image == destination.image) return;
+        if (VulkanImageOps.operation(source, destination, false) != VulkanImageOps.Operation.DRAW) {
+            VulkanImageOps.blit(commands, source, destination, false);
+            return;
+        }
+        drawColorCopy(commands, frame, source, destination);
+    }
+
+    private void drawColorCopy(VkCommandBuffer commands, VulkanFrameResources frame,
+                               VulkanImageResource source, VulkanImageResource destination) {
+        if ((destination.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) == 0)
+            throw new IllegalStateException("Cannot resolve to a non-renderable surface");
+        var pass = pipelines.computeIfAbsent("color_copy:" + destination.format, key ->
+                new VulkanGraphicsPass(context, VulkanShaderCompiler.compile("color_copy", """
+                        #version 450
+                        uniform sampler2D Source;
+                        layout(location=0) in vec2 texCoord;
+                        layout(location=0) out vec4 result;
+                        void main() {
+                            ivec2 end = textureSize(Source, 0) - 1;
+                            vec2 pixel = texCoord * vec2(end + 1) - 0.5;
+                            ivec2 p = ivec2(floor(pixel));
+                            vec2 f = fract(pixel);
+                            vec4 a = texelFetch(Source, clamp(p, ivec2(0), end), 0);
+                            vec4 b = texelFetch(Source, clamp(p+ivec2(1,0), ivec2(0), end), 0);
+                            vec4 c = texelFetch(Source, clamp(p+ivec2(0,1), ivec2(0), end), 0);
+                            vec4 d = texelFetch(Source, clamp(p+1, ivec2(0), end), 0);
+                            result = mix(mix(a,b,f.x), mix(c,d,f.x), f.y);
+                        }
+                        """, org.lwjgl.util.shaderc.Shaderc.shaderc_fragment_shader), destination.format));
+        pass.draw(commands, frame, List.of(destination), Map.of("Source", sample(source, false)), Map.of());
+    }
+
     public void copyDepth(VulkanImageResource source, VulkanImageResource destination) {
         if (frame == null) throw new IllegalStateException("No post-processing frame is active");
-        if (source.format == destination.format && (source.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0
-                && (destination.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0) {
+        if (VulkanImageOps.operation(source, destination, false) != VulkanImageOps.Operation.DRAW) {
             VulkanImageOps.blit(commands, source, destination, false);
         } else {
             var pass = pipelines.computeIfAbsent("depth_copy:" + destination.format,
@@ -346,34 +435,57 @@ public final class VulkanPostEffects implements AutoCloseable {
         var pass = pipelines.computeIfAbsent(shader + ":" + format, name -> new VulkanGraphicsPass(context, shader, output.format));
         var input = java.util.stream.Stream.of("InSampler", "InputSampler", "ps0", "EdgesSampler", "ColorSampler", "SceneDepthSampler", "CurrentSampler", "InputDepth")
                 .map(inputs::get).filter(Objects::nonNull).findFirst().orElseThrow().image();
-        var tuning = config.tuning;
-        var smaa = tuning.smaaQuality;
-        Map<String, ByteBuffer> uniforms = new LinkedHashMap<>(Map.of(
-                "SamplerInfo", floats(width, height, input.width, input.height),
-                "FxaaConfig", shader.equals("edge_debug")
-                        ? floats(tuning.fxaaSubpixel, tuning.fxaaEdgeThreshold, tuning.fxaaMinContrast, 6, 1.25f, 3.25f, .26f, 1.85f)
-                        : floats(tuning.fxaaSubpixel, tuning.fxaaEdgeThreshold, tuning.fxaaMinContrast, 0),
-                "SmaaConfig", floats(tuning.smaaThreshold, switch (smaa) {case LOW -> 4; case MEDIUM -> 8; case HIGH -> 16; case ULTRA -> 32;},
-                        switch (smaa) {case LOW, MEDIUM -> 0; case HIGH -> 8; case ULTRA -> 16;}, smaa == RenderTuning.SmaaQuality.LOW || smaa == RenderTuning.SmaaQuality.MEDIUM ? 0 : 25),
-                "SsaaConfig", floats(tuning.ssaaLinearLight ? 1 : 0, tuning.ssaaFilter.ordinal(), 0, 0),
-                "NisSharpenConfig", floats(config.sharpenStrength, tuning.sharpener.shaderId(), tuning.sharpenLimit, 0),
-                "Sgsr1Config", floats(1f / input.width, 1f / input.height, input.width, input.height,
-                        tuning.sgsr1EdgeThreshold, tuning.sgsr1EdgeSharpness, 0, 0)));
-        if (temporal != null && temporal.captured()) {
-            uniforms.put("DlssMotionConfig", temporal.motionUniforms());
-            uniforms.put("TaaConfig", temporal.taaUniforms(config));
-            uniforms.put("TaaDisplayConfig", floats(tuning.debugView.ordinal(), 0, 0, 0));
-            uniforms.put("Params", temporal.sgsrUniforms(outputWidth, outputHeight, stillFrames));
+        Map<String, ByteBuffer> uniforms = new HashMap<>();
+        for (var descriptor : pass.descriptors()) {
+            if (descriptor.kind() == SpirvReflection.Kind.UNIFORM_BUFFER) {
+                uniforms.put(descriptor.name(), uniform(descriptor.name(), shader, width, height, input));
+            }
         }
         pass.draw(commands, frame, List.of(output), inputs, uniforms);
+        if (shader.equals("nis_sharpen")) uploadedSharpenStrength = uniforms.get("NisSharpenConfig").getFloat(0);
         return output;
+    }
+
+    private ByteBuffer sgsrParameters() {
+        if (sgsrParameters == null) sgsrParameters = temporal.sgsrUniforms(outputWidth, outputHeight, stillFrames);
+        return sgsrParameters;
+    }
+
+    private ByteBuffer uniform(String block, String shader, int width, int height, VulkanImageResource input) {
+        var tuning = config.tuning;
+        var smaa = tuning.smaaQuality;
+        return switch (block) {
+            case "SamplerInfo" -> floats(width, height, input.width, input.height);
+            case "FxaaConfig" -> shader.equals("edge_debug")
+                    ? org.betterLostItems.salts_anti_aliasing.client.render.common.EdgeUniforms.write(
+                            ByteBuffer.allocate(32).order(ByteOrder.nativeOrder()),
+                            tuning.fxaaSubpixel, tuning.fxaaEdgeThreshold, tuning.fxaaMinContrast).flip()
+                    : floats(tuning.fxaaSubpixel, tuning.fxaaEdgeThreshold, tuning.fxaaMinContrast, 0);
+            case "SmaaConfig" -> floats(tuning.smaaThreshold, switch (smaa) {case LOW -> 4; case MEDIUM -> 8; case HIGH -> 16; case ULTRA -> 32;},
+                    switch (smaa) {case LOW, MEDIUM -> 0; case HIGH -> 8; case ULTRA -> 16;},
+                    smaa == RenderTuning.SmaaQuality.LOW || smaa == RenderTuning.SmaaQuality.MEDIUM ? 0 : 25);
+            case "SsaaConfig" -> floats(tuning.ssaaLinearLight ? 1 : 0, tuning.ssaaFilter.ordinal(), 0, 0);
+            case "NisSharpenConfig" -> floats(config.sharpenStrength, tuning.sharpener.shaderId(), tuning.sharpenLimit, 0);
+            case "Sgsr1Config" -> floats(1f / input.width, 1f / input.height, input.width, input.height,
+                    tuning.sgsr1EdgeThreshold, tuning.sgsr1EdgeSharpness, 0, 0);
+            case "DlssMotionConfig" -> temporal.motionUniforms();
+            case "TaaConfig" -> temporal.taaUniforms(config);
+            case "TaaDisplayConfig" -> floats(tuning.debugView.ordinal(), 0, 0, 0);
+            case "Params" -> sgsrParameters();
+            default -> throw new IllegalArgumentException(shader + " requires unsupported uniform block " + block);
+        };
     }
 
     private VulkanImageResource target(String name, int width, int height, int format, int aspect) {
         var image = targets.computeIfAbsent(name, key -> {
             var created = VulkanImageResource.create(context, width, height, format, aspect, 1);
-            context.debugName(VK_OBJECT_TYPE_IMAGE, created.image, "Salt's AA " + name);
-            return created;
+            try {
+                context.debugName(VK_OBJECT_TYPE_IMAGE, created.image, "Salt's AA " + name);
+                return created;
+            } catch (RuntimeException | Error failure) {
+                created.close();
+                throw failure;
+            }
         });
         if (image.width != width || image.height != height || image.format != format)
             throw new IllegalStateException("Intermediate target reused with a different shape: " + name);
@@ -394,10 +506,15 @@ public final class VulkanPostEffects implements AutoCloseable {
                 rgba.put((byte) (pixel >> 16)).put((byte) (pixel >> 8)).put((byte) pixel).put((byte) (pixel >> 24));
             }
             var image = VulkanImageResource.create(context, png.getWidth(), png.getHeight(), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
-            try { VulkanImageOps.upload(context, commands, frame, image, rgba.flip()); }
-            catch (RuntimeException e) { image.close(); throw e; }
-            targets.put(name, image);
-            return image;
+            try {
+                VulkanImageOps.upload(context, commands, frame, image, rgba.flip());
+                targets.put(name, image);
+                return image;
+            } catch (RuntimeException | Error failure) {
+                // The command buffer may already contain a layout transition or a copy.
+                frame.keepUntilFence(image);
+                throw failure;
+            }
         } catch (IOException e) { throw new IllegalStateException("Cannot decode lookup texture " + path, e); }
     }
 
@@ -413,11 +530,11 @@ public final class VulkanPostEffects implements AutoCloseable {
 
     private void releaseTargets() {
         VulkanContext.check(org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.VulkanContext.waitIdle(context.device()), "Wait before resizing post-processing targets");
-        if (vendor != null) vendor.retire();
         for (var frame : frames) frame.close();
         for (var readback : debugReadbacks) readback.close();
         for (var image : targets.values()) image.close();
         targets.clear();
+        debugMotion = debugReactive = null;
         historyInitialized = false;
         sgsrHistoryInitialized = false; readSgsrHistory = stillFrames = 0;
         fsrHistory = -1;
@@ -425,6 +542,8 @@ public final class VulkanPostEffects implements AutoCloseable {
 
     @Override public void close() {
         releaseTargets();
+        for (var frame : opaqueFrames) if (frame != null) frame.close();
+        if (vendor != null) vendor.retire();
         for (var pipeline : pipelines.values()) pipeline.close();
         pipelines.clear();
     }

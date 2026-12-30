@@ -1,7 +1,11 @@
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
+import java.lang.classfile.Attributes
+import java.lang.classfile.ClassFile
 import java.security.MessageDigest
 import java.util.zip.ZipFile
+
+apply from: rootProject.file('tools/verify-native.gradle')
 
 def matrixFile = rootProject.file('versions/vulkanmod/compatibility/official-targets.json')
 def targetPin = new JsonSlurper().parse(matrixFile).find { it.minecraft == project.minecraft_version }
@@ -30,17 +34,13 @@ def provenanceDir = layout.buildDirectory.dir('generated/vulkanmod-provenance')
 def generateProvenance = tasks.register('generateVulkanModProvenance') {
     dependsOn verifyDependency
     inputs.file(matrixFile)
-    inputs.dir(rootProject.file('native/redist'))
+    inputs.files(project.nativeVerificationInputs)
     inputs.file(rootProject.file('native/fsr_bridge/patches/fidelityfx-1.1.4-vulkan-correctness.patch'))
     inputs.property('adapter', project.vulkanmod_adapter)
     inputs.property('minecraft', project.minecraft_version)
     outputs.dir(provenanceDir)
     doLast {
-        def nativeRoot = rootProject.file('native/redist').toPath()
-        def nativeHashes = new TreeMap<String, String>()
-        rootProject.fileTree('native/redist').matching { include '**/*.dll' }.files.each { file ->
-            nativeHashes[nativeRoot.relativize(file.toPath()).toString().replace('\\', '/')] = sha256(file.bytes)
-        }
+        def nativeHashes = new TreeMap<String, String>(project.attestedNativeLibraries())
         def output = provenanceDir.get().file('assets/salts_anti_aliasing/vulkanmod-build.json').asFile
         output.parentFile.mkdirs()
         output.text = JsonOutput.prettyPrint(JsonOutput.toJson([
@@ -56,12 +56,43 @@ tasks.named('processResources') {
     from(provenanceDir)
 }
 
+// Loom can expand a bare copyBuffer selector to the two-argument delegating overload.
+// Inspect the actual handler annotation, since another injection may name the correct method.
+def verifyArenaCopies = { ZipFile jar ->
+    new ZipFile(pinnedArtifact.singleFile).withCloseable { dependency ->
+        def manager = dependency.getEntry('net/vulkanmod/render/chunk/buffer/UploadManager.class')
+        if (!manager) return // Earlier adapters use AreaUploadManager or immediate copies.
+        def target = dependency.getInputStream(manager).withCloseable { ClassFile.of().parse(it.readAllBytes()) }
+        def copies = target.methods().findAll {
+            it.methodName().stringValue() == 'copyBuffer' && it.methodTypeSymbol().parameterCount() == 5
+        }
+        if (copies.size() != 1) throw new GradleException("Unexpected VulkanMod copyBuffer API in $dependency.name")
+        def expected = 'copyBuffer' + copies.first().methodType().stringValue()
+        def entry = jar.getEntry('org/betterLostItems/salts_anti_aliasing/vulkanmod/mixin/UploadManagerSynchronizationMixin.class')
+        if (!entry) throw new GradleException("Missing arena upload hook in $jar.name")
+        def mixin = jar.getInputStream(entry).withCloseable { ClassFile.of().parse(it.readAllBytes()) }
+        def handler = mixin.methods().find { it.methodName().stringValue() == 'salts$orderCopy' }
+        def annotation = handler?.findAttribute(Attributes.runtimeVisibleAnnotations())?.orElse(null)?.annotations()?.find {
+            it.className().stringValue() == 'Lorg/spongepowered/asm/mixin/injection/ModifyArg;'
+        }
+        def selectors = annotation?.elements()?.find { it.name().stringValue() == 'method' }
+                ?.value()?.values()?.collect { it.stringValue() }
+        if (!selectors?.contains(expected) || !selectors.contains('recordUpload'))
+            throw new GradleException("Missing upload or relocation selector $expected in $jar.name. Found $selectors")
+    }
+}
+
 def publicJar = tasks.named(project.minecraft_version.startsWith('26.') ? 'jar' : 'remapJar')
 tasks.register('verifyPublicJar') {
     dependsOn publicJar
     inputs.file(publicJar.flatMap { it.archiveFile })
+    inputs.files(project.nativeVerificationInputs)
+    inputs.files(pinnedArtifact)
     doLast {
         new ZipFile(publicJar.get().archiveFile.get().asFile).withCloseable { zip ->
+            def verified = project.verifyNativePayload(zip)
+            project.verifyOptionalPlugins(zip)
+            verifyArenaCopies(zip)
             def names = zip.entries().collect { it.name }
             def json = { name ->
                 def entry = zip.getEntry(name)
@@ -90,12 +121,8 @@ tasks.register('verifyPublicJar') {
             def provenance = json('assets/salts_anti_aliasing/vulkanmod-build.json')
             if (provenance.minecraft != project.minecraft_version || provenance.vulkanmod.sha512 != targetPin.sha512)
                 throw new GradleException('VulkanMod artifact provenance does not match the pinned target')
-            provenance.nativeSha256.each { name, expected ->
-                def entry = zip.getEntry('assets/salts_anti_aliasing/native/' + name)
-                if (entry == null) throw new GradleException("Missing native runtime: ${name}")
-                def actual = zip.getInputStream(entry).withCloseable { sha256(it.readAllBytes()) }
-                if (actual != expected) throw new GradleException("Native runtime checksum mismatch: ${name}")
-            }
+            if (provenance.nativeSha256 != verified)
+                throw new GradleException('VulkanMod native provenance differs from verified payload')
             ['native/windows-x86_64/LICENSE-AMD-FidelityFX.txt',
              'native/dlss/windows-x86_64/LICENSE-Streamline.txt',
              'native/xess/windows-x86_64/LICENSE-Intel-XeSS.txt',

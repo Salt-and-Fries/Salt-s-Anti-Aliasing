@@ -1,5 +1,60 @@
 # Changelog
 
+## 1.4.1
+
+### Linux and macOS
+
+- Added bundled FSR 2 and FSR 3 Super Resolution for Linux x64 and ARM64, Intel Macs and Apple Silicon. Select Vulkan and restart Minecraft. No separate FSR download is needed.
+- Added [experimental DLSS Super Resolution on Linux](https://github.com/Salt-and-Fries/Salt-s-Anti-Aliasing/blob/main/docs/desktop-platforms.md#linux-dlss). It requires a supported NVIDIA RTX GPU and a locally built NGX bridge.
+- FSR 3 Frame Generation and XeSS still require Windows x64. macOS requires a compatible Vulkan implementation.
+
+### Rendering and stability
+
+- Fixed a VulkanMod crash when resizing the window or recreating the swapchain.
+- Fixed synchronization problems that could affect geometry and shader data during rendering and screenshots.
+- Fixed MSAA on devices that support 4× but lack 2×. The mod uses 4× when both attachments support it and keeps your saved preference.
+
+### Testing
+
+- Expanded automated testing across Windows, Linux and macOS, including shader compilation, upscaling, mode changes, resizing and resource cleanup.
+
+## 1.4
+
+### NeoForge
+
+- Added [NeoForge builds for Minecraft 26.2, 26.3, 26.4 and 26.4.1](docs/neoforge-compatibility.md). Choose the built-in Vulkan renderer and restart Minecraft. Earlier supported versions require Fabric and VulkanMod.
+- Shared the anti-aliasing settings, upscaling presets, shaders, diagnostics and native integrations with Fabric. Open settings from the Mods screen or assign the cycle key under Controls.
+- Fixed the startup window handoff to Vulkan on 26.2 and stale Vulkan descriptors when Iris 1.12.3 reloads a shader pack on 26.3.
+
+### Minecraft 26.4.1
+
+- Added separate Fabric and NeoForge jars for 26.4.1 under mod version 1.4. Existing 26.4 jars remain separate.
+- Added Iris 1.12.5 support for Minecraft 26.4.1 on both loaders.
+- Expanded GitHub Actions tests and added downloadable jar pairs for the built-in Vulkan targets.
+
+### Minecraft 26.4
+
+- Added a Fabric build for Minecraft 26.4 with the built-in Vulkan renderer. Use Java 25, Fabric Loader 0.20.1 or newer, and Fabric API for 26.4.
+- Added support for Sodium 0.9.4, Iris 1.12.4 and Mod Menu 22.0.0-rc.1 on 26.4. All three remain optional.
+- Fixed Vulkan render-pass compatibility for Improved Transparency and Iris MSAA on 26.4.
+- Kept separate Fabric builds for all previously supported versions. Use the jar that matches your Minecraft version.
+
+### Rendering and compatibility
+
+- Fixed SGSR 2 motion precision, sky reprojection and history resets. Restored the edge debug view and fixed SMAA Low and Medium on Minecraft 26.2.
+- Fixed MSAA sample selection with Iris and reduced shader reloads when switching between AA modes. Recognized shader-pack AA settings now return after persistent rendering failures.
+- Improved FSR 3 frame generation recovery during failed presentation, resizing and shutdown. When frame generation cannot start, ordinary FSR 3 can keep rendering without losing your selected mode.
+- Fixed VulkanMod upload ordering, hand and depth capture recovery, and compatibility with older devices that lack optional surface features.
+
+### Settings, memory and diagnostics
+
+- Fixed settings that saved without taking effect, including sharpening and MSAA. Resetting a method now leaves unrelated settings alone.
+- Preserved unreadable or newer configuration files and made saving more resilient to interruptions.
+- Reduced motion geometry uploads, redundant texture copies and memory retained after changing modes or leaving a world.
+- Bounded metrics memory and moved report writing off the render thread. Reports now attribute frames to the mode that rendered them and distinguish accepted frame-generation presents from failed attempts.
+
+DLSS still requires a compatible NVIDIA GPU and the separately installed NVIDIA runtime.
+
 ## 1.3
 
 - Added TAA, MSAA and SSAA before FSR 1, NIS and SGSR 1 upscaling.
@@ -8,7 +63,30 @@
 - Improved FSR 2 and FSR 3 performance and fixed rendering issues when switching upscalers.
 - Fixed scaled rendering around the first-person hand and improved MSAA fallback on supported hardware.
 
-## 1.2 — Minecraft 26.3 Fabric and Iris### Iris shader support- Added Vulkan support for Iris 1.12.3 on Minecraft 26.3 Fabric. Tested with Sodium 0.9.3, BSL v10.1.8, and Complementary Reimagined r5.10.1.- When Salt's AA or an upscaler is active, recognized shader-pack anti-aliasing options turn off and appear disabled in Iris. Selecting Off in Salt's restores the pack's saved AA settings.- Added Iris-compatible MSAA that resolves multisampled world attachments before the shader pack composites them. Available sample counts depend on the shader pack and GPU.### Rendering and performance- Batched DLSS, XeSS, and FSR super-resolution work into the normal Vulkan frame submission and removed redundant FSR texture copies and clears.- Reduced per-frame work in the shared renderer and the FXAA, SMAA, SSAA, TAA, MSAA, and SGSR paths while preserving quality presets and render scales.- In a controlled 1440p BSL High benchmark on an RTX 3060 Ti, DLSS, XeSS, and FSR 2/3 super-resolution presets gained about 8–14% average rendered FPS. The largest gain was FSR 3 Performance at 14%.### InstallationThis release targets Minecraft 26.3 on Fabric. Install Fabric API and select Minecraft's built-in Vulkan renderer. Iris and Sodium are optional. DLSS still requires a supported NVIDIA RTX GPU and the user-supplied NVIDIA runtime.## Unreleased — SGSR 1 and SGSR 2- Add Qualcomm SGSR 1 spatial upscaling and the SGSR 2 two-pass fragment temporal path, with separate Native, Quality, Balanced and Performance settings.- Preserve reference filter math, linear color, encoded object motion, 32-phase jitter and history resets; adapt Minecraft reverse-Z depth and define border sampling.- Add SGSR 1 pre-AA, directional edges and edge controls, native HUD/hand handling, motion diagnostics, allocation accounting and failure/retry behavior.- Bundle BSD notices and pinned source provenance; provide a reproducible shader importer and Vulkan compilation tests. Validate on RTX 3060 Ti and provide an Adreno test handoff.
+## 1.2 — Minecraft 26.3 Fabric and Iris
+
+### Iris shader support
+
+- Added Vulkan support for Iris 1.12.3 on Minecraft 26.3 Fabric. Tested with Sodium 0.9.3, BSL v10.1.8, and Complementary Reimagined r5.10.1.
+- When Salt's AA or an upscaler is active, recognized shader-pack anti-aliasing options turn off and appear disabled in Iris. Selecting Off in Salt's restores the pack's saved AA settings.
+- Added Iris-compatible MSAA that resolves multisampled world attachments before the shader pack composites them. Available sample counts depend on the shader pack and GPU.
+
+### Rendering and performance
+
+- Batched DLSS, XeSS, and FSR super-resolution work into the normal Vulkan frame submission and removed redundant FSR texture copies and clears.
+- Reduced per-frame work in the shared renderer and the FXAA, SMAA, SSAA, TAA, MSAA, and SGSR paths while preserving quality presets and render scales.
+- In a controlled 1440p BSL High benchmark on an RTX 3060 Ti, DLSS, XeSS, and FSR 2/3 super-resolution presets gained about 8–14% average rendered FPS. The largest gain was FSR 3 Performance at 14%.
+
+### Installation
+
+This release targets Minecraft 26.3 on Fabric. Install Fabric API and select Minecraft's built-in Vulkan renderer. Iris and Sodium are optional. DLSS still requires a supported NVIDIA RTX GPU and the user-supplied NVIDIA runtime.
+
+## Unreleased — SGSR 1 and SGSR 2
+
+- Add Qualcomm SGSR 1 spatial upscaling and the SGSR 2 two-pass fragment temporal path, with separate Native, Quality, Balanced and Performance settings.
+- Preserve reference filter math, linear color, encoded object motion, 32-phase jitter and history resets; adapt Minecraft reverse-Z depth and define border sampling.
+- Add SGSR 1 pre-AA, directional edges and edge controls, native HUD/hand handling, motion diagnostics, allocation accounting and failure/retry behavior.
+- Bundle BSD notices and pinned source provenance; provide a reproducible shader importer and Vulkan compilation tests. Validate on RTX 3060 Ti and provide an Adreno test handoff.
 
 ## Unreleased — Intel XeSS
 

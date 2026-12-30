@@ -7,7 +7,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = Vulkan.class, remap = false)
 abstract class VulkanLifecycleMixin {
     @Inject(method = "cleanUp", at = @At("HEAD"))
-    private static void salts$close(CallbackInfo ci) { org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.VulkanContext.waitIdle(Vulkan.getDevice()); SaltsVulkanModClient.close(); }
+    private static void salts$close(CallbackInfo ci) { org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.VulkanContext.waitIdle(Vulkan.getDevice()); SaltsVulkanModClient.close();
+        org.betterLostItems.salts_anti_aliasing.vulkanmod.legacy.LegacyRenderTargets.invalidate();
+    }
     @Inject(method = "cleanUp", at = @At(value = "INVOKE", target = "Lorg/lwjgl/vulkan/VK10;vkDestroyDevice(Lorg/lwjgl/vulkan/VkDevice;Lorg/lwjgl/vulkan/VkAllocationCallbacks;)V"))
     private static void salts$sdk(CallbackInfo ci) {
         org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.NativeResourceLifetimes.close();

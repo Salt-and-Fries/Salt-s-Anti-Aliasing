@@ -1,0 +1,27 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="All-Rights-Reserved"
+issueTrackerURL="https://github.com/Salt-and-Fries/Salt-s-Anti-Aliasing/issues"
+
+[[mods]]
+modId="salts_anti_aliasing"
+version="${version}"
+displayName="Salt's Anti Aliasing"
+authors="Salt and Fries"
+iconFile="assets/salts_anti_aliasing/icon.png"
+displayURL="https://modrinth.com/mod/salts-anti-aliasing"
+description="Client-side anti-aliasing, sharpening and upscaling for Minecraft's Vulkan renderer."
+
+[modproperties.salts_anti_aliasing]
+"sodium:config_api_user"="org.betterLostItems.salts_anti_aliasing.client.compat.sodium.SaltsAntiAliasingSodiumConfig"
+
+[[dependencies.salts_anti_aliasing]]
+modId="minecraft"
+type="required"
+versionRange="[${minecraft}]"
+ordering="NONE"
+side="CLIENT"
+
+[[mixins]]
+config="salts_anti_aliasing.client.mixins.json"
+${loaderMixins}

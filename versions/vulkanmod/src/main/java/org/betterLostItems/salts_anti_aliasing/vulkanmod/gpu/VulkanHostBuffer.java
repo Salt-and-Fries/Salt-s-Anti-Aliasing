@@ -5,6 +5,8 @@ import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.vma.VmaAllocationCreateInfo;
 import org.lwjgl.util.vma.VmaAllocationInfo;
 import org.lwjgl.vulkan.VkBufferCreateInfo;
+import org.lwjgl.vulkan.VkBufferMemoryBarrier;
+import org.lwjgl.vulkan.VkCommandBuffer;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -38,11 +40,13 @@ public final class VulkanHostBuffer implements AutoCloseable {
             var allocationInfo = VmaAllocationInfo.calloc(stack);
             VulkanContext.check(vmaCreateBuffer(context.allocator(), info, alloc, buffer, allocation, allocationInfo), "Create mapped buffer");
             this.buffer = buffer.get(0); this.allocation = allocation.get(0);
-            if (allocationInfo.pMappedData() == 0) {
+            try {
+                if (allocationInfo.pMappedData() == 0) throw new IllegalStateException("Host buffer could not be mapped");
+                mapped = MemoryUtil.memByteBuffer(allocationInfo.pMappedData(), bytes).order(ByteOrder.nativeOrder());
+            } catch (RuntimeException | Error failure) {
                 vmaDestroyBuffer(context.allocator(), this.buffer, this.allocation);
-                throw new IllegalStateException("Host buffer could not be mapped");
+                throw failure;
             }
-            mapped = MemoryUtil.memByteBuffer(allocationInfo.pMappedData(), bytes).order(ByteOrder.nativeOrder());
         }
     }
 
@@ -50,12 +54,34 @@ public final class VulkanHostBuffer implements AutoCloseable {
         if (closed || source.remaining() > mapped.capacity()) throw new IllegalArgumentException("Invalid mapped-buffer write");
         mapped.clear(); mapped.put(source.duplicate());
         while (mapped.hasRemaining()) mapped.put((byte) 0);
-        mappedOperation(FLUSH);
+        mappedOperation(FLUSH, mapped.capacity());
+    }
+
+    /** Vertex count bounds all reads. VMA rounds the range to non-coherent atom boundaries. */
+    int writeVertices(ByteBuffer source) {
+        int bytes = source.remaining();
+        if (closed || bytes == 0 || bytes > mapped.capacity()) throw new IllegalArgumentException("Invalid vertex upload");
+        mapped.clear().put(source.duplicate());
+        mappedOperation(FLUSH, bytes);
+        return bytes;
+    }
+
+    /** Publish transfer writes to this mapping. The caller still waits for its fence before read(). */
+    void prepareHostRead(VkCommandBuffer commands) {
+        if (closed) throw new IllegalStateException("Buffer is closed");
+        try (var stack = MemoryStack.stackPush()) {
+            var range = VkBufferMemoryBarrier.calloc(1, stack);
+            range.get(0).sType$Default().buffer(buffer).offset(0).size(mapped.capacity())
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(VK_ACCESS_HOST_READ_BIT);
+            vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                    0, null, range, null);
+        }
     }
 
     public ByteBuffer read() {
         if (closed) throw new IllegalStateException("Buffer is closed");
-        mappedOperation(INVALIDATE);
+        mappedOperation(INVALIDATE, mapped.capacity());
         return mapped.duplicate().clear().order(ByteOrder.nativeOrder());
     }
 
@@ -67,9 +93,9 @@ public final class VulkanHostBuffer implements AutoCloseable {
         } catch (ReflectiveOperationException e) { throw new ExceptionInInitializerError(e); }
     }
 
-    private void mappedOperation(MethodHandle operation) {
+    private void mappedOperation(MethodHandle operation, long bytes) {
         try {
-            int result = (int) operation.invokeExact(context.allocator(), allocation, 0L, (long) mapped.capacity());
+            int result = (int) operation.invokeExact(context.allocator(), allocation, 0L, bytes);
             VulkanContext.check(result, "Synchronize mapped VMA memory");
         }
         catch (Throwable e) { throw new IllegalStateException("VMA mapped-memory synchronization failed", e); }

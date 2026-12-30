@@ -40,6 +40,7 @@ layout(std140) uniform Params
     highp float                minLerpContribution;
     highp float                reset;
     uint                       bSameCamera;
+    highp mat4 skyClipToPrevious;
 } params;
 
 // Defined edge replication: texelFetch is not covered by sampler clamp and otherwise reads out of bounds.
@@ -60,7 +61,7 @@ void main()
 
     highp ivec2 InputPos = ivec2(Jitteruv * params.renderSize);
 
-    highp vec3 mda = textureLod(MotionDepthClipAlphaBuffer, Jitteruv, 0.0).xyz;
+    highp vec4 mda = textureLod(MotionDepthClipAlphaBuffer, Jitteruv, 0.0);
     highp vec2 Motion = mda.xy;
 
     highp vec2 PrevUV;
@@ -73,7 +74,7 @@ void main()
 
     float depthfactor = mda.z;
 
-    vec3 HistoryColor = textureLod(PrevOutput, PrevUV, 0.0).xyz;
+
 
     /////upsample and compute box
     vec4 Upsampledcw = vec4(0.0);
@@ -255,7 +256,17 @@ void main()
     rectboxvar *= rectboxweight;
     rectboxvar = sqrt(abs(rectboxvar - rectboxcenter * rectboxcenter));
 
-    Upsampledcw.xyz =  clamp(Upsampledcw.xyz / Upsampledcw.w, rectboxmin-vec3(0.075), rectboxmax+vec3(0.075));
+    // Negative filter lobes can cancel. The positive-weight spatial mean stays in the sample box.
+    bool validKernel = Upsampledcw.w > 1e-4;
+    Upsampledcw.xyz = validKernel
+        ? clamp(Upsampledcw.xyz / Upsampledcw.w, rectboxmin-vec3(0.075), rectboxmax+vec3(0.075))
+        : clamp(rectboxcenter, rectboxmin, rectboxmax);
+    if (params.reset > 0.5 || mda.w > 0.0 || !validKernel) {
+        // Never even sample previous color on a camera cut or an invalid projection.
+        Output = vec4(Upsampledcw.xyz, 1.0);
+        return;
+    }
+    vec3 HistoryColor = textureLod(PrevOutput, PrevUV, 0.0).xyz;
     Upsampledcw.w = Upsampledcw.w * (1.0f / 3.0f) ;
 
     float baseupdate = 1.0f - depthfactor;
@@ -283,7 +294,7 @@ void main()
 
     ////blend color
     float alphasum = max(EPSILON, basealpha + Upsampledcw.w);
-    float alpha = clamp(Upsampledcw.w / alphasum + params.reset, 0.0, 1.0);
+    float alpha = clamp(Upsampledcw.w / alphasum, 0.0, 1.0);
 
     Upsampledcw.xyz = mix(HistoryColor, Upsampledcw.xyz, alpha);
 

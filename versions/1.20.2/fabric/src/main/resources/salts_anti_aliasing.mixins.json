@@ -38,6 +38,7 @@
     "DescriptorPoolLifetimesMixin",
     "NativeRenderPassSynchronizationMixin",
     "AreaUploadSynchronizationMixin",
+    "AreaRelocationMixin",
     "NativeTextureUploadSynchronizationMixin"
   ],
   "injectors": {

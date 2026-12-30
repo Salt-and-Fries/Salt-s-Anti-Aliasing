@@ -82,6 +82,9 @@ public final class VulkanSceneTemporalController {
     private boolean hasViewProjection;
     private boolean resetHistoryThisFrame = true;
     private String historyResetReason = "initialization";
+    private String pendingHistoryResetReason;
+
+    public void requestHistoryReset(String reason) { pendingHistoryResetReason = reason; }
     private boolean historyResetRecorded;
     private long frameIndex;
     private ClientLevel capturedLevel;
@@ -175,6 +178,10 @@ public final class VulkanSceneTemporalController {
             previousJitterUvY = currentJitterUvY;
         }
 
+        if (pendingHistoryResetReason != null) {
+            markHistoryReset(pendingHistoryResetReason);
+            pendingHistoryResetReason = null;
+        }
         currentJitterUvX = halton(jitterFrameIndex + 1, 2) - 0.5f;
         currentJitterUvY = halton(jitterFrameIndex + 1, 3) - 0.5f;
         jitterFrameIndex = (jitterFrameIndex + 1) % jitterPhaseCount;
@@ -196,9 +203,8 @@ public final class VulkanSceneTemporalController {
             return projectionMatrix;
         }
 
-        capturedFrameValid = cameraRenderState != null
-                && TemporalMatrixValidity.usable(projectionMatrix)
-                && TemporalMatrixValidity.usable(cameraRenderState.viewRotationMatrix);
+        capturedFrameValid = TemporalMatrixValidity.usable(projectionMatrix)
+                && TemporalMatrixValidity.usableCamera(cameraRenderState);
         if (!capturedFrameValid) {
             markHistoryReset("invalid_camera_matrix");
             return projectionMatrix;
@@ -246,11 +252,7 @@ public final class VulkanSceneTemporalController {
 
         resolveWithoutHistory = !activeSequence || !historyValid || lastLevel != level
                 || bootstrapFramesRemaining > 0 || resetHistoryThisFrame;
-        if (!activeSequence
-                || !historyValid
-                || lastLevel != level
-                || bootstrapFramesRemaining > 0
-                || resetHistoryThisFrame) {
+        if (resolveWithoutHistory) {
             if (!historyResetRecorded) {
                 MetricsDiagnostics.info("temporal", "history_reset", MetricsDiagnostics.fields(
                         "reason", historyResetReason,
@@ -299,7 +301,8 @@ public final class VulkanSceneTemporalController {
         postChain.addToFrame(frameGraphBuilder, mainTarget.width, mainTarget.height, targetBundle);
             try(var gpuTiming=VulkanGpuProfiler.scope("TAA.resolve")) { frameGraphBuilder.execute(resourcePool); }
 
-        historyTarget.copyDepthFrom(mainTarget);
+        // Bootstrap already copied this exact depth before the color-only chain.
+        if (!resolveWithoutHistory) historyTarget.copyDepthFrom(mainTarget);
         historyValid=true;
         activeSequence = true;
         lastLevel = level;
@@ -339,11 +342,14 @@ public final class VulkanSceneTemporalController {
      * @param height height value supplied by the caller or Minecraft callback
      */
     private void ensureHistoryTarget(int width, int height) {
-        if(motionTarget==null)motionTarget=new TextureTarget("Salt's TAA Motion", width, height, false, GpuFormat.RG16_FLOAT);
+        if(motionTarget==null)motionTarget=new OwnedTextureTarget("Salt's TAA Motion", width, height, false, GpuFormat.RG16_FLOAT);
         else if(motionTarget.width!=width || motionTarget.height!=height)motionTarget.resize(width,height);
         if (historyTarget == null || !historyTarget.useDepth) {
-            if(historyTarget!=null)historyTarget.destroyBuffers();
-            historyTarget = new TextureTarget(HISTORY_TARGET_LABEL, width, height, true, GpuFormat.RGBA8_UNORM);
+            if (historyTarget != null) {
+                historyTarget.destroyBuffers();
+                historyTarget = null;
+            }
+            historyTarget = new OwnedTextureTarget(HISTORY_TARGET_LABEL, width, height, true, GpuFormat.RGBA8_UNORM);
             historyValid = false;
             bootstrapFramesRemaining = BOOTSTRAP_FRAME_COUNT;
             markHistoryReset("history_target_created");
@@ -609,7 +615,6 @@ public final class VulkanSceneTemporalController {
             markHistoryReset("captured_level_changed");
         }
         if (capturedCameraPosition != null
-                && position != null
                 && position.distanceToSqr(capturedCameraPosition) > CAMERA_CUT_DISTANCE_SQUARED) {
             markHistoryReset("camera_position_cut");
         }
@@ -626,9 +631,9 @@ public final class VulkanSceneTemporalController {
         }
 
         cameraMatrices.update(projectionMatrix, jitteredProjectionMatrix, cameraRenderState.viewRotationMatrix,
-                position == null ? 0.0 : position.x,
-                position == null ? 0.0 : position.y,
-                position == null ? 0.0 : position.z);
+                position.x,
+                position.y,
+                position.z);
         currentProjection.set(projectionMatrix);
         currentViewRotation.set(cameraRenderState.viewRotationMatrix);
 
@@ -673,6 +678,11 @@ public final class VulkanSceneTemporalController {
         Vec3 cameraPosition = camera.position();
         float cameraXRot = camera.xRot();
         float cameraYRot = camera.yRot();
+        if (!TemporalMatrixValidity.usablePose(cameraPosition, cameraXRot, cameraYRot)) {
+            clearCameraMotion();
+            markHistoryReset("invalid_camera_pose");
+            return;
+        }
         if (lastCameraPosition == null) {
             cameraMotionAmount = 0.0f;
         } else {

@@ -107,6 +107,7 @@ int main() {
     VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};device_info.pNext=&device_chain;
     auto createDevice=reinterpret_cast<PFN_vkCreateDevice>(saltsLayerGetInstanceProcAddr(created,"vkCreateDevice"));
     VkDevice created_device{};require(createDevice(physical,&device_info,nullptr,&created_device)==VK_SUCCESS,"Device creation failed");
+    require(salts::dlss_clear::attached(device),"Layer did not attach to device");
     require(salts::dlss_clear::device_count()==1,"Device was not registered");
     require(saltsLayerGetDeviceProcAddr(device,"vkDeviceWaitIdle")==reinterpret_cast<PFN_vkVoidFunction>(wait_idle),
             "An unrelated device command was not forwarded");
@@ -151,6 +152,7 @@ int main() {
     require(salts::dlss_clear::barrier_count()==3,"Unexpected number of corrected transitions");
     reinterpret_cast<PFN_vkDestroyDevice>(saltsLayerGetDeviceProcAddr(device,"vkDestroyDevice"))(device,nullptr);
     reinterpret_cast<PFN_vkDestroyInstance>(saltsLayerGetInstanceProcAddr(instance,"vkDestroyInstance"))(instance,nullptr);
+    require(!salts::dlss_clear::attached(device),"Layer kept a destroyed device");
     require(destroyed_devices==1&&destroyed_instances==1,"Native destruction was not forwarded");
     std::puts("Clear compatibility dispatch, dependency, scope, thread isolation and lifetime checks passed");
 }
