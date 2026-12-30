@@ -13,22 +13,44 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Optional;
 
 /**
- * Extracts bundled Windows x64 AMD FSR native files from the mod jar to a loadable directory.
+ * Extracts host-specific AMD FSR native files from the mod jar to a loadable directory.
  */
 final class FsrBundledNativeResolver {
-    private static final String PLATFORM_WINDOWS_X64 = "windows-x86_64";
-    private static final String BRIDGE_FILE = "salts_fsr_bridge.dll";
-    private static final String RUNTIME_FILE = "amd_fidelityfx_vk.dll";
-    private static final String RESOURCE_ROOT =
-            "assets/" + SaltsAntiAliasing.MOD_ID + "/native/" + PLATFORM_WINDOWS_X64 + "/";
+    record Platform(String key, String bridge, String runtime) {
+        String root() {
+            return "assets/" + SaltsAntiAliasing.MOD_ID + "/native/" + key + "/";
+        }
+    }
+
+    static Optional<Platform> platform(String osName, String architecture) {
+        String os = osName.toLowerCase(Locale.ROOT);
+        String arch = switch (architecture.toLowerCase(Locale.ROOT)) {
+            case "amd64", "x86_64" -> "x86_64";
+            case "aarch64", "arm64" -> "arm64";
+            default -> "";
+        };
+        if (arch.isEmpty()) return Optional.empty();
+        if (os.startsWith("windows") && arch.equals("x86_64"))
+            return Optional.of(new Platform("windows-x86_64", "salts_fsr_bridge.dll", "amd_fidelityfx_vk.dll"));
+        if (os.equals("linux"))
+            return Optional.of(new Platform("linux-" + arch, "libsalts_fsr_bridge.so", "libamd_fidelityfx_vk.so"));
+        if (os.startsWith("mac") || os.equals("darwin"))
+            return Optional.of(new Platform("macos-" + arch, "libsalts_fsr_bridge.dylib", "libamd_fidelityfx_vk.dylib"));
+        return Optional.empty();
+    }
+
+    static Optional<Platform> host() {
+        return platform(System.getProperty("os.name", ""), System.getProperty("os.arch", ""));
+    }
 
     private FsrBundledNativeResolver() {
     }
 
-    private record Bundle(Path bridge, Path runtime, String bridgeDigest, String runtimeDigest) {
+    record Bundle(Path bridge, Path runtime, String bridgeDigest, String runtimeDigest) {
         FsrNativeConfiguration configuration(String logPath) {
             return new FsrNativeConfiguration(bridge.toString(), runtime.getParent().toString(), logPath);
         }
@@ -40,14 +62,12 @@ final class FsrBundledNativeResolver {
 
     static synchronized Optional<FsrNativeConfiguration> resolve(String logPath) {
         if (installed != null) return Optional.of(installed.configuration(logPath));
-        String activePlatform = platformKey();
-        if (!PLATFORM_WINDOWS_X64.equals(activePlatform)) {
+        Platform activePlatform = host().orElse(null);
+        if (activePlatform == null) {
             MetricsDiagnostics.infoOnce(
                     "fsr.bundle.unsupported-platform",
                     "fsr.bundle",
                     "bundled_runtime_not_applicable",
-                    "requiredPlatform", PLATFORM_WINDOWS_X64,
-                    "activePlatform", activePlatform,
                     "osName", System.getProperty("os.name", ""),
                     "osArchitecture", System.getProperty("os.arch", "")
             );
@@ -55,35 +75,18 @@ final class FsrBundledNativeResolver {
         }
 
         try {
-            ResourceBytes bridge = readResource(BRIDGE_FILE);
-            ResourceBytes runtime = readResource(RUNTIME_FILE);
-            String bundleHash = hashText(bridge.sha256() + runtime.sha256()).substring(0, 16);
-            Path extractDirectory = LoaderAccess.gameDir()
-                    .resolve(SaltsAntiAliasing.MOD_ID)
-                    .resolve("native")
-                    .resolve(modVersion())
-                    .resolve(PLATFORM_WINDOWS_X64)
-                    .resolve(bundleHash);
-
-            Files.createDirectories(extractDirectory);
-            Path bridgePath = extractIfNeeded(bridge, extractDirectory.resolve(BRIDGE_FILE));
-            Path runtimePath = extractIfNeeded(runtime, extractDirectory.resolve(RUNTIME_FILE));
+            installed = extract(activePlatform, LoaderAccess.gameDir()
+                    .resolve(SaltsAntiAliasing.MOD_ID).resolve("native").resolve(modVersion()));
             MetricsDiagnostics.info(
                     "fsr.bundle",
                     "bundled_runtime_resolved",
-                    "platform", activePlatform,
-                    "modVersion", modVersion(),
-                    "bundleHash", bundleHash,
-                    "bridgePath", bridgePath,
-                    "bridgeSizeBytes", bridge.bytes().length,
-                    "bridgeSha256", bridge.sha256(),
-                    "runtimePath", runtimePath,
-                    "runtimeSizeBytes", runtime.bytes().length,
-                    "runtimeSha256", runtime.sha256(),
+                    "platform", activePlatform.key(),
+                    "bridgePath", installed.bridge(),
+                    "runtimePath", installed.runtime(),
+                    "bridgeSha256", installed.bridgeDigest(),
+                    "runtimeSha256", installed.runtimeDigest(),
                     "logPath", logPath
             );
-            installed = new Bundle(bridgePath.toAbsolutePath(), runtimePath.toAbsolutePath(),
-                    bridge.sha256(), runtime.sha256());
             return Optional.of(installed.configuration(logPath));
         } catch (IOException | NoSuchAlgorithmException exception) {
             SaltsAntiAliasing.LOGGER.warn("Unable to extract bundled AMD FSR native runtime", exception);
@@ -91,12 +94,22 @@ final class FsrBundledNativeResolver {
                     "fsr.bundle",
                     "bundled_runtime_resolution_failed",
                     exception,
-                    "platform", activePlatform,
+                    "platform", activePlatform.key(),
                     "modVersion", modVersion(),
-                    "resourceRoot", RESOURCE_ROOT
+                    "resourceRoot", activePlatform.root()
             );
             return Optional.empty();
         }
+    }
+
+    static Bundle extract(Platform platform, Path directory) throws IOException, NoSuchAlgorithmException {
+        ResourceBytes bridge = readResource(platform.root() + platform.bridge());
+        ResourceBytes runtime = readResource(platform.root() + platform.runtime());
+        String hash = hashText(bridge.sha256() + runtime.sha256()).substring(0, 16);
+        Path target = directory.resolve(platform.key()).resolve(hash).toAbsolutePath();
+        Files.createDirectories(target);
+        return new Bundle(extractIfNeeded(bridge, target.resolve(platform.bridge())),
+                extractIfNeeded(runtime, target.resolve(platform.runtime())), bridge.sha256(), runtime.sha256());
     }
 
     static synchronized void verifyBeforeLoad(FsrNativeConfiguration configuration) throws IOException {
@@ -127,15 +140,14 @@ final class FsrBundledNativeResolver {
         return expected.equals(HexFormat.of().formatHex(digest.digest()));
     }
 
-    private static ResourceBytes readResource(String fileName) throws IOException, NoSuchAlgorithmException {
-        String resourcePath = RESOURCE_ROOT + fileName;
+    private static ResourceBytes readResource(String resourcePath) throws IOException, NoSuchAlgorithmException {
         try (InputStream stream = FsrBundledNativeResolver.class.getClassLoader().getResourceAsStream(resourcePath)) {
             if (stream == null) {
                 throw new IOException("Missing bundled FSR native resource: " + resourcePath);
             }
 
             byte[] bytes = stream.readAllBytes();
-            return new ResourceBytes(fileName, bytes, sha256(bytes));
+            return new ResourceBytes(bytes, sha256(bytes));
         }
     }
 
@@ -158,14 +170,6 @@ final class FsrBundledNativeResolver {
         return target;
     }
 
-    private static String platformKey() {
-        String os = System.getProperty("os.name", "").toLowerCase();
-        String arch = System.getProperty("os.arch", "").toLowerCase();
-        boolean windows = os.startsWith("windows");
-        boolean x64 = arch.equals("amd64") || arch.equals("x86_64");
-        return windows && x64 ? PLATFORM_WINDOWS_X64 : "";
-    }
-
     private static String modVersion() {
         return LoaderAccess.version(SaltsAntiAliasing.MOD_ID)
                 .orElse("dev")
@@ -180,6 +184,6 @@ final class FsrBundledNativeResolver {
         return sha256(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
-    private record ResourceBytes(String fileName, byte[] bytes, String sha256) {
+    private record ResourceBytes(byte[] bytes, String sha256) {
     }
 }

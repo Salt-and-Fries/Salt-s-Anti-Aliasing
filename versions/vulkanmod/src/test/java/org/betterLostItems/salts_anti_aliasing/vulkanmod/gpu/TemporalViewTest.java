@@ -16,6 +16,18 @@ class TemporalViewTest {
 
     TemporalViewTest() { config.mode = AntiAliasingMode.TAA; }
 
+    @Test void longPauseInvalidatesHistoryAtTheFirstFrameOverOneSecond() {
+        var time = new java.util.concurrent.atomic.AtomicLong(1);
+        var timed = new TemporalView(time::get);
+        for (long gap : new long[]{0L, 16_666_667L, 1_000_000_000L, 1_000_000_001L, 16_666_667L}) {
+            time.addAndGet(gap);
+            timed.prepare(world, camera, camera, config, 800, 600, 800);
+            timed.capture(projection, new Matrix4f(), 0, 0, 0, 0, 0, (float) Math.toRadians(70));
+            assertEquals(gap == 0 || gap > 1_000_000_000L, timed.resetHistory(), "gap " + gap);
+            timed.resolved();
+        }
+    }
+
     @Test void vulkanReprojectionKeepsCameraMotionSeparateFromJitter() {
         prepare();
         view.depthRange(.05f, 256);

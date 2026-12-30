@@ -108,6 +108,10 @@ def verify(mc, version, adapter):
             if not filename.startswith(NATIVE):
                 require(jar.read(filename) == reference.read(filename), f"Different resource {filename}")
         native = json.loads((ROOT / "native/build-attestation.json").read_bytes())["outputs"]
+        native.update(json.loads((ROOT / "native/portable-build.json").read_bytes())["outputs"])
+        expected_native = {NATIVE + path.removeprefix("native/redist/") for path in native}
+        require({name for name in assets(jar) if name.startswith(NATIVE)} == expected_native,
+                "Unexpected or incomplete native payload")
         for source, digest in native.items():
             file = NATIVE + source.removeprefix("native/redist/")
             require(hashlib.sha256(jar.read(file)).hexdigest() == digest, f"Bad native hash {file}")

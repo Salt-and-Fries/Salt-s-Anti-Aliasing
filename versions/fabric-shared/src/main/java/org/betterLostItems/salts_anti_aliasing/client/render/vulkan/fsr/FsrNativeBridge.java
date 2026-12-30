@@ -337,11 +337,19 @@ final class FsrNativeBridge {
                 : FsrRuntimeStatus.UPSCALING_READY;
     }
 
+    // Called by the POSIX JNI bridge. Resolving via LWJGL avoids mixing two Vulkan loaders
+    // when a game ships its own MoltenVK or a launcher selects an explicit loader.
+    private static long vulkanLoader() {
+        return org.lwjgl.vulkan.VK.getFunctionProvider().getFunctionAddress("vkGetInstanceProcAddr");
+    }
+
     static Path resolveRuntime(Path selection) throws IOException {
         Path runtime = selection.toRealPath();
         if (Files.isDirectory(runtime)) {
-            boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows");
-            runtime = runtime.resolve(windows ? "amd_fidelityfx_vk.dll" : "libamd_fidelityfx_vk.so").toRealPath();
+            var host = FsrBundledNativeResolver.host();
+            String filename = host.map(FsrBundledNativeResolver.Platform::runtime).orElseGet(() ->
+                    System.mapLibraryName("amd_fidelityfx_vk"));
+            runtime = runtime.resolve(filename).toRealPath();
         }
         if (!Files.isRegularFile(runtime)) throw new IOException("Invalid FidelityFX runtime " + runtime);
         return runtime;

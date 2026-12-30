@@ -20,7 +20,14 @@ def digestText = { File file ->
     byte[] normalized = file.getText('UTF-8').replace('\r\n', '\n').getBytes('UTF-8')
     MessageDigest.getInstance('SHA-256').digest(normalized).encodeHex().toString()
 }
-def inputsForNative = project.files(nativeSources, attestation, rootProject.file('native/redist'))
+def portableRecord = rootProject.file('native/portable-build.json')
+def portableSources = rootProject.fileTree('native') {
+    include 'portable/*.cpp', 'portable/*.h', 'portable/*.patch', 'portable/*.py',
+            'fsr_bridge/src/*', 'fsr_bridge/patches/*.patch'
+}
+def shaderArchive = rootProject.file('native/portable/shaders.tar.gz')
+def inputsForNative = project.files(nativeSources, attestation, portableRecord, portableSources, shaderArchive,
+        rootProject.file('native/redist'))
 ext.nativeVerificationInputs = inputsForNative
 
 def checkedBuild = {
@@ -45,15 +52,46 @@ def checkedBuild = {
     required.each { path ->
         if (!rootProject.file(path).isFile()) throw new GradleException("Missing native input $path")
     }
-    return [spec: spec, build: build]
+    def portable = new JsonSlurper().parse(portableRecord)
+    def sourceHashes = portableSources.files.collectEntries { source ->
+        [(rootProject.relativePath(source).replace('\\', '/')): digestText(source)]
+    }
+    def archiveHash = MessageDigest.getInstance('SHA-256').digest(shaderArchive.bytes).encodeHex().toString()
+    if (portable.sdk != build.sdk.fidelityFX || portable.abi != 1 || portable.inputs != sourceHashes ||
+            portable.shaders != archiveHash)
+        throw new GradleException('Portable native build does not match the current SDK, shader archive or sources')
+    def portablePaths = ['portable/NOTICE.txt', 'portable/LICENSE-xplane-fsr3.txt']
+    ['linux', 'macos'].each { os ->
+        ['arm64', 'x86_64'].each { cpu ->
+            ['libsalts_fsr_bridge', 'libamd_fidelityfx_vk'].each { lib ->
+                portablePaths.add(os + '-' + cpu + '/' + lib + (os == 'linux' ? '.so' : '.dylib'))
+            }
+        }
+    }
+    if (portable.outputs.keySet() != portablePaths.collect { 'native/redist/' + it }.toSet())
+        throw new GradleException('Incomplete portable native inventory')
+    return [spec: spec, build: build, outputs: build.outputs + portable.outputs]
 }
 def pinnedLibraries = { data ->
-    data.spec.libraries.keySet().collectEntries { path -> [(path): data.build.outputs['native/redist/' + path]] }
+    data.outputs.findAll { path, hash -> path.endsWith('.dll') || path.endsWith('.so') || path.endsWith('.dylib') }
+            .collectEntries { path, hash -> [(path.substring('native/redist/'.length())): hash] }
 }
 ext.attestedNativeLibraries = { pinnedLibraries(checkedBuild()) }
 
-def checkPe = { byte[] header, String path ->
+def checkHeader = { byte[] header, String path ->
     def data = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+    if (path.endsWith('.so')) {
+        if (header.length < 64 || data.getInt(0) != 0x464c457f || header[4] != 2 || header[5] != 1
+                || data.getShort(16) != 3 || data.getShort(18) != (path.contains('-arm64/') ? 183 : 62))
+            throw new GradleException("Unexpected ELF ABI at $path")
+        return
+    }
+    if (path.endsWith('.dylib')) {
+        if (header.length < 32 || data.getInt(0) != (int)0xfeedfacf || data.getInt(12) != 6
+                || data.getInt(4) != (path.contains('-arm64/') ? 0x0100000c : 0x01000007))
+            throw new GradleException("Unexpected Mach-O ABI at $path")
+        return
+    }
     int pe = header.length >= 64 ? data.getInt(60) : -1
     if (pe < 64 || pe > header.length - 26 || data.getShort(0) != 0x5a4d ||
             data.getInt(pe) != 0x4550 || (data.getShort(pe + 4) & 0xffff) != 0x8664 ||
@@ -87,14 +125,14 @@ def verifyNative = { ZipFile zip ->
     def data = checkedBuild()
     checkJni(zip, data.spec)
     def libraries = pinnedLibraries(data)
-    def dlls = zip.entries().findAll { it.name.toLowerCase(Locale.ROOT).endsWith('.dll') }.collect { it.name }
+    def binaries = zip.entries().findAll { it.name ==~ /(?i).*\.(dll|so(\.\d+)*|dylib)/ }.collect { it.name }
     def expected = libraries.keySet().collect { nativePrefix + it }
-    if (dlls.sort() != expected.sort()) throw new GradleException("Unexpected native library inventory in $zip.name")
+    if (binaries.sort() != expected.sort()) throw new GradleException("Unexpected native library inventory in $zip.name")
     def xess = new Properties()
     def xessManifest = zip.getEntry(nativePrefix + 'xess/windows-x86_64/bundle.properties')
     if (!xessManifest) throw new GradleException('Missing XeSS manifest')
     zip.getInputStream(xessManifest).withCloseable { xess.load(it) }
-    data.build.outputs.each { path, hash ->
+    data.outputs.each { path, hash ->
         String resource = path.substring('native/redist/'.length())
         def entry = zip.getEntry(nativePrefix + resource)
         if (!entry) throw new GradleException("Missing native resource $resource")
@@ -102,7 +140,7 @@ def verifyNative = { ZipFile zip ->
         zip.getInputStream(entry).withCloseable { stream ->
             if (libraries.containsKey(resource)) {
                 byte[] header = stream.readNBytes(4096)
-                checkPe(header, resource)
+                checkHeader(header, resource)
                 digest.update(header)
             }
             byte[] buffer = new byte[65536]
@@ -188,6 +226,10 @@ if (project.findProperty('supports_iris') == true) {
                     Files.deleteIfExists(copy)
                 }
             }
+            checkFailure(nativePrefix + 'linux-arm64/libsalts_fsr_bridge.so',
+                    'Unexpected native library inventory', verifyNative) { Files.delete(it) }
+            checkFailure(nativePrefix + 'macos-arm64/libsalts_fsr_bridge.dylib',
+                    'Unexpected Mach-O ABI', verifyNative) { Files.write(it, new byte[64]) }
             checkFailure(nativePrefix + 'windows-x86_64/amd_fidelityfx_vk.dll',
                     'Unexpected native library inventory', verifyNative) { Files.delete(it) }
             checkFailure(nativePrefix + 'windows-x86_64/salts_fsr_bridge.dll',

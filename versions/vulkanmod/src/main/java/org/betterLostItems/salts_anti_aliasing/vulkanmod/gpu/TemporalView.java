@@ -7,6 +7,7 @@ import org.joml.Matrix4fc;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.function.LongSupplier;
 
 /** Camera-local reprojection in a single reverse-Z, positive-viewport coordinate convention. */
 public final class TemporalView {
@@ -24,6 +25,12 @@ public final class TemporalView {
     private float translationX, translationY, translationZ;
     private boolean initialized, pendingReset = true, reset = true, captured, historyValid;
     private long lastCaptureNanos, frameIndex;
+
+    private final LongSupplier clock;
+
+    public TemporalView() { this(System::nanoTime); }
+
+    TemporalView(LongSupplier clock) { this.clock = clock; }
 
     public void prepare(Object world, Object perspective, Object cameraEntity, AntiAliasingConfig config,
                         int width, int height, int outputWidth) {
@@ -45,7 +52,7 @@ public final class TemporalView {
         if (!usable(projection) || !usable(viewRotation)) {
             invalidate(); return new Matrix4f(projection);
         }
-        long now = System.nanoTime();
+        long now = clock.getAsLong();
         double dx = x - this.x, dy = y - this.y, dz = z - this.z;
         float rotation = Math.abs(rotationX - this.rotationX) + Math.abs(wrapDegrees(rotationY - this.rotationY));
         reset = pendingReset || !initialized || dx * dx + dy * dy + dz * dz > 16 || rotation > 45

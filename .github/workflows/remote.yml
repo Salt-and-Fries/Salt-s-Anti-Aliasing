@@ -57,6 +57,18 @@ jobs:
         with:
           cache-provider: basic
           validate-wrappers: true
+      - name: Select Mesa software Vulkan on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${icds[0]}"
+          echo "VK_DRIVER_FILES=${icds[0]}" >> "$GITHUB_ENV"
+          echo "GPU_VALIDATION=true" >> "$GITHUB_ENV"
+          echo "SALTS_FSR_TEST_VULKAN=true" >> "$GITHUB_ENV"
+          echo "VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation" >> "$GITHUB_ENV"
+          echo "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT" >> "$GITHUB_ENV"
       - name: Run Fabric tests and verify the release jar
         timeout-minutes: 18
         run: |
@@ -115,16 +127,21 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
           icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test -f "${icds[0]}"
           echo "VK_DRIVER_FILES=${icds[0]}" >> "$GITHUB_ENV"
           echo "GPU_VALIDATION=true" >> "$GITHUB_ENV"
+          echo "SALTS_FSR_TEST_VULKAN=true" >> "$GITHUB_ENV"
+          echo "VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation" >> "$GITHUB_ENV"
+          echo "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT" >> "$GITHUB_ENV"
       - name: Compile real GLSL and exercise the VulkanMod renderer
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          unset VK_INSTANCE_LAYERS VK_LAYER_ENABLES
           bash gradlew --no-daemon --max-workers=2 -PciMinecraft="$MC" -PgpuValidation="${GPU_VALIDATION:-false}" :common:check :vulkanmod:check
       - name: Run modern renderer, configuration and native integration tests
+        if: always() && !cancelled()
         run: bash gradlew --no-daemon --max-workers=2 -p loaders -Pmc="$MC" :test
       - name: Collect desktop test evidence
         if: always() && !cancelled()

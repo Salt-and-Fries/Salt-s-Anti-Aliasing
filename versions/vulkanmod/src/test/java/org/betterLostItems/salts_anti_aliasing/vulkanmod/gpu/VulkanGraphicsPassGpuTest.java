@@ -25,6 +25,13 @@ import static org.lwjgl.vulkan.VK10.*;
 
 @EnabledIfSystemProperty(named = "salts.gpuValidation", matches = "true")
 class VulkanGraphicsPassGpuTest {
+    // First-use software shader compilation can exceed the one-second pause threshold.
+    // Drive the simulated scene at 60 Hz independently of the test machine's speed.
+    private static TemporalView simulatedCamera() {
+        var clock = new java.util.concurrent.atomic.AtomicLong();
+        return new TemporalView(() -> clock.addAndGet(16_666_667L));
+    }
+
     @Test void classicPassCanClearThenResumeWithoutDynamicRendering() {
         try (var gpu = new HeadlessVulkan();
              var color = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
@@ -62,7 +69,7 @@ class VulkanGraphicsPassGpuTest {
 
     @Test void switchingEqualSizeEffectsRetiresTheirImagesAndPreservesHistoryAcrossSharpenEdits() {
         var config = new AntiAliasingConfig();
-        var camera = new TemporalView();
+        var camera = simulatedCamera();
         float fov = (float) Math.toRadians(70);
         var projection = new Matrix4f().setPerspective(fov, 1, .05f, 256, true);
         long base = VulkanImageResource.ownedBytes();
@@ -163,7 +170,7 @@ class VulkanGraphicsPassGpuTest {
 
     @Test void graphicsOnlyDestinationRendersFxaaAndCanRecoverAfterProviderRejection() {
         var config = new AntiAliasingConfig();
-        var camera = new TemporalView();
+        var camera = simulatedCamera();
         float fov = (float) Math.toRadians(70);
         try (var gpu = new HeadlessVulkan();
              var scene = VulkanImageResource.create(gpu.context, 16, 16, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1);
@@ -239,7 +246,7 @@ class VulkanGraphicsPassGpuTest {
     @Test void fsrRotatesLinearInputsAndRejectsStaleMaskHistory() {
         int rgba = VK_FORMAT_R8G8B8A8_UNORM;
         var config = new AntiAliasingConfig();
-        var camera = new TemporalView();
+        var camera = simulatedCamera();
         float fov = (float) Math.toRadians(70);
         var projection = new Matrix4f().setPerspective(fov, 1, .05f, 256, true);
         try (var gpu = new HeadlessVulkan();
@@ -308,7 +315,7 @@ class VulkanGraphicsPassGpuTest {
         var config = new AntiAliasingConfig();
         config.mode = AntiAliasingMode.TAA;
         config.tuning.taaJitterPhases = 16;
-        var camera = new TemporalView();
+        var camera = simulatedCamera();
         float fov = (float) Math.toRadians(70);
         var projection = new Matrix4f().setPerspective(fov, 1, .05f, 256, true);
         int rgba = VK_FORMAT_R8G8B8A8_UNORM;
@@ -424,7 +431,7 @@ class VulkanGraphicsPassGpuTest {
         config.nisUpscaleQualityPreset = NisUpscaleQualityPreset.ULTRA_PERFORMANCE;
         config.sgsr1QualityPreset = SgsrQualityPreset.PERFORMANCE;
         config.tuning.spatialSsaaScale = SsaaScaleLevel.X200;
-        var camera = new TemporalView();
+        var camera = simulatedCamera();
         float fov = (float) Math.toRadians(70);
         var projection = new Matrix4f().setPerspective(fov, 1, .05f, 256, true);
         var stripes = ByteBuffer.allocate(32 * 32 * 4);

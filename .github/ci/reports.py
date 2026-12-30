@@ -19,9 +19,19 @@ lines = [f"Tested revision: {revision}", "", "| Build | Passed | Failed | Errors
 failed = False
 for folder in args.folders:
     totals = Counter()
+    require_fsr = os.environ.get("SALTS_FSR_TEST_VULKAN") == "true" and folder != "versions/vulkanmod/build"
+    exercised_fsr = False
     for xml in Path(folder, "test-results/test").glob("TEST-*.xml"):
         suite = ElementTree.parse(xml).getroot()
+        if suite.get("name", "").endswith(".FsrVulkanTest"):
+            exercised_fsr = int(suite.attrib["tests"]) > 0 and int(suite.attrib["skipped"]) == 0
+            if re.search(r"Validation Error:|SYNC-HAZARD-|VUID-", "".join(suite.itertext())):
+                print(f"Vulkan validation error in {xml}")
+                failed = True
         totals.update({k: int(suite.attrib[k]) for k in ("tests", "failures", "errors", "skipped")})
+    if require_fsr and not exercised_fsr:
+        print(f"Required Vulkan FSR test did not run in {folder}")
+        failed = True
     passed = totals["tests"] - totals["skipped"] - totals["failures"] - totals["errors"]
     failed |= passed <= 0 or bool(totals["errors"] or totals["failures"])
     failed |= args.require_all and totals["skipped"] > 0
