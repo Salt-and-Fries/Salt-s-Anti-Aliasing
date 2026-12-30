@@ -19,4 +19,7 @@ native/redist/**/*.properties text eol=crlf
 *.dylib binary
 native/portable/*.patch text eol=lf -whitespace
 native/portable/shaders.tar.gz binary
-native/linux_ngx/*.sh text eol=lf
+
+# Unix launchers must also work from Git archives made on Windows.
+gradlew text eol=lf
+*.sh text eol=lf

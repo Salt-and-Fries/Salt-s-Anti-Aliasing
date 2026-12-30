@@ -79,8 +79,9 @@ if (project.minecraft_version == '26.4.1') {
         dependsOn tasks.named('verifyPublicJar')
         mods.from tasks.named('jar'), validationJar
         runDir = rootProject.layout.projectDirectory.dir("run/${project.minecraft_version}/portable-validation")
+        // The settings test needs at least 320 x 240 logical pixels at GUI scale 2.
         programArgs.addAll '--username', 'Player0', '--version', project.minecraft_version, '--accessToken', 'FabricMC',
-                '--graphicsBackend', 'VULKAN', '--width', '640', '--height', '360'
+                '--graphicsBackend', 'VULKAN', '--width', '854', '--height', '480'
         jvmArgs.addAll '-Dfabric.client.gametest', '-Dfabric.client.gametest.modid=salts_anti_aliasing_validation',
                 '-Drenderpearl.vulkan.allowcpudevice=true', '-Dsalts.validateRetirement=true'
     }
