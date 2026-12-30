@@ -110,7 +110,7 @@ tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 // ABI-matched upstream natives separately so NeoForge keeps its Mojang Java classes.
 if (System.getProperty('os.name') == 'Linux' && System.getProperty('os.arch') in ['aarch64', 'arm64']) {
     def armNatives = configurations.create('linuxArmTestNatives') { transitive = false }
-    def modules = ['lwjgl', 'lwjgl-shaderc', 'lwjgl-vma']
+    def modules = ['lwjgl', 'lwjgl-jemalloc', 'lwjgl-shaderc', 'lwjgl-vma']
     // ModDev adds Mojang's Maven repository first, which has the module POM
     // but no ARM64 artifacts. Resolve these exact upstream releases from Central.
     def upstreamLwjgl = repositories.mavenCentral { name = 'LwjglArmCentral' }
