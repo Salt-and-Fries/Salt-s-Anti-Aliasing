@@ -1,5 +1,7 @@
 package org.betterLostItems.salts_anti_aliasing.client.render.vulkan;
 
+import org.betterLostItems.salts_anti_aliasing.client.config.MsaaSampleLevel;
+
 /**
  * Pure validation helpers for the Vulkan MSAA path.
  *
@@ -34,7 +36,7 @@ public final class VulkanMsaaCompatibility {
 
     public static int bestSupportedSampleCount(int supportedSampleMask, int requestedSamples) {
         int requested = Math.min(MAX_VULKAN_SAMPLE_COUNT, Math.max(1, requestedSamples));
-        int candidate = Integer.highestOneBit(requested);
+        int candidate = Integer.highestOneBit(MsaaSampleLevel.resolveMinimum(requested, supportedSampleMask));
         while (candidate > 1) {
             if ((supportedSampleMask & candidate) != 0) {
                 return candidate;

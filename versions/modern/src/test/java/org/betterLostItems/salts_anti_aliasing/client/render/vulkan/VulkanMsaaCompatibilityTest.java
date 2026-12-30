@@ -39,6 +39,14 @@ class VulkanMsaaCompatibilityTest {
     }
 
     @Test
+    void minimumSettingUsesFourOnlyWhenTheAttachmentPairLacksTwo() {
+        assertArrayEquals(new int[]{4}, VulkanMsaaCompatibility.allocationSampleCounts(1 | 4, 2));
+        assertArrayEquals(new int[]{2}, VulkanMsaaCompatibility.allocationSampleCounts(1 | 2 | 4, 2));
+        assertArrayEquals(new int[0], VulkanMsaaCompatibility.allocationSampleCounts(1 | 8, 2));
+        assertArrayEquals(new int[0], VulkanMsaaCompatibility.allocationSampleCounts(1 | 4, 1));
+    }
+
+    @Test
     void allocationRetriesOnlyUseCountsSupportedByBothImages() {
         int color = 1 | 2 | 4 | 8;
         int depth = 1 | 2 | 8 | 16;

@@ -60,6 +60,8 @@ final class ValidationRun {
 
     static int expectedSamples(int mask, int requested) {
         int expected = Integer.highestOneBit(mask & (Integer.highestOneBit(requested) * 2 - 1));
+        // A Vulkan device may support 4x as its only multisample count.
+        if (requested == 2 && expected < 2 && (mask & 4) != 0) return 4;
         if (expected < 2) throw new AssertionError("No multisample support for " + requested + "x, mask " + mask);
         return expected;
     }

@@ -15,6 +15,16 @@ public enum MsaaSampleLevel {
 
     private final int samples;
 
+    /**
+     * Some devices expose 1x and 4x with no 2x support. A request for the
+     * minimum MSAA setting would otherwise disable AA entirely. Only choose
+     * 4x when both attachments support it, before any allocation retries.
+     * The stored preference stays at 2x for devices with native 2x support.
+     */
+    public static int resolveMinimum(int requested, int supportedMask) {
+        return requested == 2 && (supportedMask & (2 | 4)) == 4 ? 4 : requested;
+    }
+
     MsaaSampleLevel(int samples) {
         this.samples = samples;
     }

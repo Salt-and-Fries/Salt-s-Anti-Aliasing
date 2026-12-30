@@ -1,5 +1,7 @@
 package org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu;
 
+import org.betterLostItems.salts_anti_aliasing.client.config.MsaaSampleLevel;
+
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.*;
 
@@ -63,6 +65,7 @@ public final class VulkanMultisampleTarget implements AutoCloseable {
 
     // Format support does not guarantee that the full pair fits in the device's memory budget.
     static <T> T allocateSupported(int supported, int requested, java.util.function.IntFunction<T> allocate) {
+        requested = MsaaSampleLevel.resolveMinimum(requested, supported);
         VulkanContext.VulkanFailure last = null;
         for (int count = Integer.highestOneBit(Math.max(1, Math.min(requested, 64))); count >= 2; count >>= 1) {
             if ((supported & count) == 0) continue;

@@ -12,6 +12,8 @@ Use the jar for your Minecraft version and loader. Set the renderer to Vulkan, r
 
 These entries describe the mod's integrations. The launcher, game, loader and GPU must also support the selected architecture and backend. For example, MSAA sample counts depend on device formats. FSR needs compute, storage image writes without a format and the required Vulkan image formats. A failed Vulkan startup or an OpenGL fallback leaves these paths unavailable. macOS requires a Vulkan implementation such as MoltenVK that works with the game. The mod uses the game's Vulkan loader, including on macOS. The portable libraries target macOS 12 or later and are built on Ubuntu 22.04 for glibc Linux.
 
+Some Vulkan drivers offer 4× MSAA without 2×. In that case a 2× request uses 4× when both attachments support it, which can use more memory. The saved preference remains 2×. Higher requests still fall back to lower supported counts.
+
 The Windows frame generator uses a separate replacement swapchain, presentation threads and dedicated queues. The portable libraries register only AMD's two upscalers. Intel's bundled XeSS runtime and its bridge are Windows DLLs. No compatibility layer or alternate upscaler is used to report either feature as active.
 
 ## Linux DLSS

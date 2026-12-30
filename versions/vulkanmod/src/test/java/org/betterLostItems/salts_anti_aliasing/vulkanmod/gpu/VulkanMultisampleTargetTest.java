@@ -8,6 +8,13 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.vulkan.VK10.*;
 
 class VulkanMultisampleTargetTest {
+    @Test void minimumSettingStillMultisamplesOnFourOnlyDrivers() {
+        assertEquals(4, VulkanMultisampleTarget.<Integer>allocateSupported(1 | 4, 2, count -> count));
+        assertEquals(2, VulkanMultisampleTarget.<Integer>allocateSupported(1 | 2 | 4, 2, count -> count));
+        assertThrows(IllegalStateException.class, () ->
+                VulkanMultisampleTarget.allocateSupported(1, 2, count -> fail("Unsupported " + count)));
+    }
+
     @Test void retriesOnlyLowerSupportedCountsAfterAnAllocationFailure() {
         for (int result : List.of(VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_FORMAT_NOT_SUPPORTED)) {
             var attempts = new ArrayList<Integer>();
