@@ -13,9 +13,7 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 repositories { mavenCentral() }
-val lwjglClassifier = if (System.getProperty("os.name").startsWith("Linux")) {
-    if (System.getProperty("os.arch") == "aarch64") "natives-linux-arm64" else "natives-linux"
-} else "natives-windows"
+val lwjglClassifier = rootProject.extra["lwjglClassifier"] as String
 val testLwjgl = providers.gradleProperty("vulkanmodTestLwjgl").getOrElse("3.3.1")
 
 dependencies {
@@ -34,6 +32,8 @@ dependencies {
     testRuntimeOnly("org.lwjgl:lwjgl:$testLwjgl:$lwjglClassifier")
     testRuntimeOnly("org.lwjgl:lwjgl-shaderc:$testLwjgl:$lwjglClassifier")
     testRuntimeOnly("org.lwjgl:lwjgl-vma:$testLwjgl:$lwjglClassifier")
+    if (lwjglClassifier.startsWith("natives-macos"))
+        testRuntimeOnly("org.lwjgl:lwjgl-vulkan:$testLwjgl:$lwjglClassifier")
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.4")
 }

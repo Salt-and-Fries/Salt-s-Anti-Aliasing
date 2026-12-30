@@ -6,7 +6,7 @@ abstract class SaltsModernProductionClientTask extends ClientProductionRunTask {
     @Override
     protected void configureCommand(ExecSpec exec) {
         if (project.hasProperty('clientJavaHome'))
-            exec.commandLine(new File(project.property('clientJavaHome').toString(), 'bin/java.exe').absolutePath)
+            exec.commandLine(new File(project.property('clientJavaHome').toString(), project.rootProject.clientJavaBinary).absolutePath)
         else
             super.configureCommand(exec)
         exec.environment extensions.extraProperties.get('saltsValidationEnvironment')

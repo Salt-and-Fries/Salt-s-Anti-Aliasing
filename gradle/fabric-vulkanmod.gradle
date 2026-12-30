@@ -14,7 +14,7 @@ configurations.matching { it.name == 'modCompileOnly' }.configureEach { configur
 
 if (project.hasProperty('clientJavaHome')) {
     tasks.withType(JavaExec).configureEach {
-        executable = new File(project.property('clientJavaHome').toString(), 'bin/java.exe').absolutePath
+        executable = new File(project.property('clientJavaHome').toString(), project.rootProject.clientJavaBinary).absolutePath
     }
 }
 
@@ -52,11 +52,13 @@ dependencies {
     compileOnly "org.lwjgl:lwjgl-shaderc:${project.vulkanmod_lwjgl_version}"
     // Loom does not put VulkanMod's non-mod nested libraries on the development classpath.
     // VulkanMod already provides these in a player's installation; keep them out of our jar.
+    if (rootProject.lwjglClassifier.startsWith('natives-macos'))
+        runtimeOnly "org.lwjgl:lwjgl-vulkan:${project.vulkanmod_lwjgl_version}:${rootProject.lwjglClassifier}"
     runtimeOnly "org.lwjgl:lwjgl-vulkan:${project.vulkanmod_lwjgl_version}"
     runtimeOnly "org.lwjgl:lwjgl-vma:${project.vulkanmod_lwjgl_version}"
     runtimeOnly "org.lwjgl:lwjgl-shaderc:${project.vulkanmod_lwjgl_version}"
-    runtimeOnly "org.lwjgl:lwjgl-vma:${project.vulkanmod_lwjgl_version}:natives-windows"
-    runtimeOnly "org.lwjgl:lwjgl-shaderc:${project.vulkanmod_lwjgl_version}:natives-windows"
+    runtimeOnly "org.lwjgl:lwjgl-vma:${project.vulkanmod_lwjgl_version}:${rootProject.lwjglClassifier}"
+    runtimeOnly "org.lwjgl:lwjgl-shaderc:${project.vulkanmod_lwjgl_version}:${rootProject.lwjglClassifier}"
 }
 
 if (project.minecraft_version == '1.18.2') {

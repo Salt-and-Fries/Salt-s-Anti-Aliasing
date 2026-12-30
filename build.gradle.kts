@@ -6,6 +6,25 @@ plugins {
 group = providers.gradleProperty("maven_group").get()
 version = providers.gradleProperty("mod_version").get()
 
+// The development clients and the standalone shader tests must load the same host ABI.
+val hostOs = System.getProperty("os.name").lowercase()
+val hostArch = System.getProperty("os.arch").lowercase()
+val lwjglHost = when {
+    hostOs.startsWith("windows") -> "windows"
+    hostOs.startsWith("linux") -> "linux"
+    hostOs.startsWith("mac") || hostOs == "darwin" -> "macos"
+    else -> error("No LWJGL classifier for $hostOs")
+}
+val lwjglArch = when (hostArch) {
+    "amd64", "x86_64" -> ""
+    "aarch64", "arm64" -> "-arm64"
+    "arm", "armv7l" -> "-arm32"
+    "x86", "i386" -> "-x86"
+    else -> error("No LWJGL classifier for $hostArch")
+}
+extra["lwjglClassifier"] = "natives-$lwjglHost$lwjglArch"
+extra["clientJavaBinary"] = if (lwjglHost == "windows") "bin/java.exe" else "bin/java"
+
 val ciMinecraft = providers.gradleProperty("ciMinecraft").orNull
 val builtInTargets = providers.gradleProperty("built_in_vulkan_targets").get().split(",")
 

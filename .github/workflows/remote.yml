@@ -89,6 +89,54 @@ jobs:
           compression-level: 0
           retention-days: 5
 
+  desktop:
+    name: Desktop tests (${{ matrix.host }})
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 32
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [macos-15, macos-15-intel, ubuntu-24.04-arm]
+    env:
+      MC: '26.4.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          cache-provider: basic
+          validate-wrappers: true
+      - name: Select Mesa software Vulkan on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${icds[0]}"
+          echo "VK_DRIVER_FILES=${icds[0]}" >> "$GITHUB_ENV"
+          echo "GPU_VALIDATION=true" >> "$GITHUB_ENV"
+      - name: Compile real GLSL and exercise the VulkanMod renderer
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash gradlew --no-daemon --max-workers=2 -PciMinecraft="$MC" -PgpuValidation="${GPU_VALIDATION:-false}" :common:check :vulkanmod:check
+      - name: Run modern renderer, configuration and native integration tests
+        run: bash gradlew --no-daemon --max-workers=2 -p loaders -Pmc="$MC" :test
+      - name: Collect desktop test evidence
+        if: always() && !cancelled()
+        run: python3 .github/ci/reports.py versions/vulkanmod/build "loaders/build/$MC"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && !cancelled()
+        with:
+          name: evidence-${{ matrix.host }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ci-reports/
+          if-no-files-found: error
+          retention-days: 5
+
   windows:
     # Shared code exercises a Windows-only executor and loads the x64 FSR JNI bridge.
     name: Windows shader compiler and JNI
