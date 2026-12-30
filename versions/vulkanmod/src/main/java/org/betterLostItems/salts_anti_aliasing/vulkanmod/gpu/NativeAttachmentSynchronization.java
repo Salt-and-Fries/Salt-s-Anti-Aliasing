@@ -8,19 +8,29 @@ import static org.lwjgl.vulkan.VK10.*;
 public final class NativeAttachmentSynchronization {
     private NativeAttachmentSynchronization() {}
 
+    private static final int DRAW_READS = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT
+            | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+
     /**
      * The renderer can submit staging copies and the main pass on the same queue.
-     * Attachment dependencies alone don't make those writes visible to index fetch.
+     * Attachment dependencies alone don't make those writes visible to draw inputs.
      * Record this once per primary recording, outside dynamic rendering.
      */
     public static void beforeGeometry(VkCommandBuffer commands) {
         try (var stack = MemoryStack.stackPush()) {
             var barrier = VkMemoryBarrier.calloc(1, stack);
             barrier.get(0).sType$Default().srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
-                    .dstAccessMask(VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT);
+                    .dstAccessMask(VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT
+                            | VK_ACCESS_UNIFORM_READ_BIT);
             vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, barrier, null, null);
+                    DRAW_READS, 0, barrier, null, null);
         }
+    }
+
+    /** Protect per-frame uniform buffers reused by subsequent staging copies on this queue. */
+    public static void afterGeometry(VkCommandBuffer commands) {
+        // A write after a read only needs execution ordering, no cache operations.
+        vkCmdPipelineBarrier(commands, DRAW_READS, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, null);
     }
 
     public static void beforeLoad(VkCommandBuffer commands) {

@@ -9,6 +9,13 @@ import org.spongepowered.asm.mixin.injection.At;
 
 @Mixin(value = Renderer.class, remap = false)
 abstract class SubmissionWaitMixin {
+    @WrapOperation(method = "flushCmds", at = @At(value = "INVOKE", target =
+            "Lorg/lwjgl/vulkan/VK10;vkEndCommandBuffer(Lorg/lwjgl/vulkan/VkCommandBuffer;)I"))
+    private int salts$finishGeometry(VkCommandBuffer commands, Operation<Integer> operation) {
+        org.betterLostItems.salts_anti_aliasing.vulkanmod.gpu.NativeAttachmentSynchronization.afterGeometry(commands);
+        return operation.call(commands);
+    }
+
     @WrapOperation(method = "beginMainRenderPass", at = @At(value = "INVOKE", target =
             "Lorg/lwjgl/vulkan/VK10;vkBeginCommandBuffer(Lorg/lwjgl/vulkan/VkCommandBuffer;Lorg/lwjgl/vulkan/VkCommandBufferBeginInfo;)I"))
     private int salts$begin(VkCommandBuffer commands, VkCommandBufferBeginInfo info, Operation<Integer> operation) {
