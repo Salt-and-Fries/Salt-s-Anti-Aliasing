@@ -15,3 +15,7 @@ tools/sgsr/*.patch text eol=lf -whitespace
 # The runtime manifests verify the distributed notice bytes on every OS.
 native/redist/**/*.txt text eol=crlf
 native/redist/**/*.properties text eol=crlf
+*.so binary
+*.dylib binary
+native/portable/*.patch text eol=lf -whitespace
+native/portable/shaders.tar.gz binary

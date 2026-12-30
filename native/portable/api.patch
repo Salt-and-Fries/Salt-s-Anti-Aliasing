@@ -1,0 +1,87 @@
+diff --git a/ffx-api/include/ffx_api/ffx_api.h b/ffx-api/include/ffx_api/ffx_api.h
+index e136191..e1dbf34 100644
+--- a/ffx-api/include/ffx_api/ffx_api.h
++++ b/ffx-api/include/ffx_api/ffx_api.h
+@@ -26,7 +26,7 @@
+ extern "C" {
+ #endif  // #if defined(__cplusplus)
+ 
+-#define FFX_API_ENTRY __declspec(dllexport)
++#define FFX_API_ENTRY __attribute__((visibility("default")))
+ #include <stdint.h>
+ 
+ enum FfxApiReturnCodes
+diff --git a/ffx-api/src/backends.h b/ffx-api/src/backends.h
+index 4ac2a54..7c8c1b3 100644
+--- a/ffx-api/src/backends.h
++++ b/ffx-api/src/backends.h
+@@ -23,7 +23,7 @@
+ #pragma once
+ #include "ffx_provider.h"
+ #include <ffx_api/ffx_api.hpp>
+-#include <FidelityFx/host/ffx_interface.h>
++#include <FidelityFX/host/ffx_interface.h>
+ 
+ ffxReturnCode_t CreateBackend(const ffxCreateContextDescHeader* desc, bool& backendFound, FfxInterface* iface, size_t contexts, Allocator& alloc);
+ 
+diff --git a/ffx-api/src/ffx_provider.h b/ffx-api/src/ffx_provider.h
+index d501887..4e7d869 100644
+--- a/ffx-api/src/ffx_provider.h
++++ b/ffx-api/src/ffx_provider.h
+@@ -23,7 +23,7 @@
+ #pragma once
+ #include <ffx_api/ffx_api.hpp>
+ #include <ffx_api/ffx_api_types.h>
+-#include <FidelityFx/host/ffx_types.h>
++#include <FidelityFX/host/ffx_types.h>
+ 
+ #define VERIFY(_cond, _retcode) \
+     if (!(_cond)) return _retcode
+diff --git a/ffx-api/src/ffx_provider_fsr2.cpp b/ffx-api/src/ffx_provider_fsr2.cpp
+index 1c9e551..ba0c2cb 100644
+--- a/ffx-api/src/ffx_provider_fsr2.cpp
++++ b/ffx-api/src/ffx_provider_fsr2.cpp
+@@ -79,7 +79,7 @@ bool ffxProvider_FSR2::CanProvide(uint64_t type) const
+ uint64_t ffxProvider_FSR2::GetId() const
+ {
+     // FSR Scale, version from header
+-    return 0xF5A5'CA1Eui64 << 32 | (FFX_SDK_MAKE_VERSION(FFX_FSR2_VERSION_MAJOR, FFX_FSR2_VERSION_MINOR, FFX_FSR2_VERSION_PATCH) & 0xFFFF'FFFF);
++    return 0xF5A5'CA1EULL << 32 | (FFX_SDK_MAKE_VERSION(FFX_FSR2_VERSION_MAJOR, FFX_FSR2_VERSION_MINOR, FFX_FSR2_VERSION_PATCH) & 0xFFFF'FFFF);
+ }
+ 
+ const char* ffxProvider_FSR2::GetVersionName() const
+diff --git a/ffx-api/src/ffx_provider_fsr3upscale.cpp b/ffx-api/src/ffx_provider_fsr3upscale.cpp
+index c1e140c..3e2908a 100644
+--- a/ffx-api/src/ffx_provider_fsr3upscale.cpp
++++ b/ffx-api/src/ffx_provider_fsr3upscale.cpp
+@@ -69,7 +69,7 @@ bool ffxProvider_FSR3Upscale::CanProvide(uint64_t type) const
+ uint64_t ffxProvider_FSR3Upscale::GetId() const
+ {
+     // FSR Scale, version from header
+-    return 0xF5A5'CA1Eui64 << 32 | (FFX_SDK_MAKE_VERSION(FFX_FSR3UPSCALER_VERSION_MAJOR, FFX_FSR3UPSCALER_VERSION_MINOR, FFX_FSR3UPSCALER_VERSION_PATCH) & 0xFFFF'FFFF);
++    return 0xF5A5'CA1EULL << 32 | (FFX_SDK_MAKE_VERSION(FFX_FSR3UPSCALER_VERSION_MAJOR, FFX_FSR3UPSCALER_VERSION_MINOR, FFX_FSR3UPSCALER_VERSION_PATCH) & 0xFFFF'FFFF);
+ }
+ 
+ const char* ffxProvider_FSR3Upscale::GetVersionName() const
+diff --git a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
+index cc2770e..60a6a68 100644
+--- a/sdk/src/backends/vk/ffx_vk.cpp
++++ b/sdk/src/backends/vk/ffx_vk.cpp
+@@ -353,7 +353,7 @@ FfxErrorCode ffxGetInterfaceVK(
+     backendInterface->fpBreadcrumbsWrite = BreadcrumbsWriteVK;
+     backendInterface->fpBreadcrumbsPrintDeviceInfo = BreadcrumbsPrintDeviceInfoVK;
+     backendInterface->fpRegisterConstantBufferAllocator = RegisterConstantBufferAllocatorVK;
+-    backendInterface->fpSwapChainConfigureFrameGeneration = ffxSetFrameGenerationConfigToSwapchainVK;
++    backendInterface->fpSwapChainConfigureFrameGeneration = nullptr;
+ 
+     // Memory assignments
+     backendInterface->scratchBuffer = scratchBuffer;
+@@ -1511,6 +1511,8 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
+         backendContext->vkFunctionTable.vkDestroyShaderModule = (PFN_vkDestroyShaderModule)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkDestroyShaderModule");
+         backendContext->vkFunctionTable.vkGetBufferMemoryRequirements = (PFN_vkGetBufferMemoryRequirements)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetBufferMemoryRequirements");
+         backendContext->vkFunctionTable.vkGetBufferMemoryRequirements2KHR = (PFN_vkGetBufferMemoryRequirements2KHR)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetBufferMemoryRequirements2KHR");
++        if (!backendContext->vkFunctionTable.vkGetBufferMemoryRequirements2KHR)
++            backendContext->vkFunctionTable.vkGetBufferMemoryRequirements2KHR = (PFN_vkGetBufferMemoryRequirements2KHR)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetBufferMemoryRequirements2");
+         backendContext->vkFunctionTable.vkGetImageMemoryRequirements = (PFN_vkGetImageMemoryRequirements)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetImageMemoryRequirements");
+         backendContext->vkFunctionTable.vkAllocateDescriptorSets = (PFN_vkAllocateDescriptorSets)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkAllocateDescriptorSets");
+         backendContext->vkFunctionTable.vkFreeDescriptorSets = (PFN_vkFreeDescriptorSets)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkFreeDescriptorSets");
