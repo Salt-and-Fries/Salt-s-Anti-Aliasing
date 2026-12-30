@@ -13,7 +13,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 SDK = 'c6efa6bf7f2027b3ec94f28578bb5965eabb9e55'
-SHADERS = '9da7c354bb6bbee6aa2c0dbbb698cfdff1933f0c35e2d98509bdc0170a475366'
+SHADERS = 'f5ffea41d38ee978a07e102d08b0900e5eafc94cd2a96f83c2336b96fc97b9c3'
 
 
 def unpack(archive, dest):

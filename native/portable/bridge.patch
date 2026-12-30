@@ -1,5 +1,5 @@
 diff --git a/salts_fsr_bridge.cpp b/salts_fsr_bridge.cpp
-index 8bed041..6ed83a7 100755
+index 8bed041..b28d155 100755
 --- a/salts_fsr_bridge.cpp
 +++ b/salts_fsr_bridge.cpp
 @@ -307,24 +307,18 @@ bool load_ffx_runtime(JNIEnv* env, jstring runtime_path_value) {
@@ -38,7 +38,19 @@ index 8bed041..6ed83a7 100755
  }
  #endif
  
-@@ -426,7 +420,8 @@ bool has_required_fidelityfx_vulkan_entrypoints() {
+@@ -422,11 +416,20 @@ bool physical_device_has_extension(const char* name) {
+ }
+ 
+ bool has_required_fidelityfx_vulkan_entrypoints() {
++    // The upscalers write unformatted storage images. Both game backends request this
++    // core feature when available. Reject unsupported hardware before creating pipelines.
++    auto features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(
++            g_vk_get_instance_proc_addr(g_vk_instance, "vkGetPhysicalDeviceFeatures"));
++    VkPhysicalDeviceFeatures supported{};
++    if (!features) return false;
++    features(g_vk_physical_device, &supported);
++    if (!supported.shaderStorageImageWriteWithoutFormat) return false;
+     if (!physical_device_has_extension(VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME)) {
          return true;
      }
  
@@ -48,7 +60,7 @@ index 8bed041..6ed83a7 100755
  }
  
  bool load_vulkan_frame_generation_symbols() {
-@@ -1100,7 +1095,7 @@ FfxApiResource mask_input(jlong image, uint32_t width, uint32_t height) {
+@@ -1100,7 +1103,7 @@ FfxApiResource mask_input(jlong image, uint32_t width, uint32_t height) {
  extern "C" JNIEXPORT jint JNICALL
  Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativeBridge_initializeNative(
          JNIEnv* env,
@@ -57,7 +69,7 @@ index 8bed041..6ed83a7 100755
          jstring runtime_path,
          jlong vk_instance,
          jlong vk_physical_device,
-@@ -1157,7 +1152,7 @@ Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativ
+@@ -1157,7 +1160,7 @@ Java_org_betterLostItems_salts_1anti_1aliasing_client_render_vulkan_fsr_FsrNativ
          if (!load_ffx_symbols()) {
              return -3;
          }

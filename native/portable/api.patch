@@ -64,7 +64,7 @@ index c1e140c..3e2908a 100644
  
  const char* ffxProvider_FSR3Upscale::GetVersionName() const
 diff --git a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
-index cc2770e..60a6a68 100644
+index cc2770e..b7f1452 100644
 --- a/sdk/src/backends/vk/ffx_vk.cpp
 +++ b/sdk/src/backends/vk/ffx_vk.cpp
 @@ -353,7 +353,7 @@ FfxErrorCode ffxGetInterfaceVK(
@@ -85,3 +85,12 @@ index cc2770e..60a6a68 100644
          backendContext->vkFunctionTable.vkGetImageMemoryRequirements = (PFN_vkGetImageMemoryRequirements)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetImageMemoryRequirements");
          backendContext->vkFunctionTable.vkAllocateDescriptorSets = (PFN_vkAllocateDescriptorSets)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkAllocateDescriptorSets");
          backendContext->vkFunctionTable.vkFreeDescriptorSets = (PFN_vkFreeDescriptorSets)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkFreeDescriptorSets");
+@@ -2043,7 +2045,7 @@ FfxErrorCode GetDeviceCapabilitiesVK(FfxInterface* backendInterface, FfxDeviceCa
+ 
+             vkGetPhysicalDeviceFeatures2(context->physicalDevice, &physicalDeviceFeatures2);
+ 
+-            deviceCapabilities->fp16Supported = (bool)shaderFloat18Int8Features.shaderFloat16;
++            deviceCapabilities->fp16Supported = shaderFloat18Int8Features.shaderFloat16 && physicalDeviceFeatures2.features.shaderInt16;
+         }
+         else if (strcmp(backendContext->extensionProperties[i].extensionName, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) == 0)
+         {
