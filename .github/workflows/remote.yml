@@ -38,7 +38,7 @@ jobs:
     name: Fabric + NeoForge ${{ matrix.minecraft }}
     needs: targets
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -71,6 +71,20 @@ jobs:
       - name: Run NeoForge tests and compare both jars
         timeout-minutes: 14
         run: python tools/build_loaders.py --reuse-fabric --mc "$MC"
+      - name: Exercise the packaged 26.4.1 Fabric client in a Linux world
+        if: matrix.minecraft == '26.4.1'
+        timeout-minutes: 14
+        env:
+          ALSOFT_DRIVERS: "null"
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth flite1-dev
+          # Synchronization validation runs in the isolated FSR test above.
+          unset VK_INSTANCE_LAYERS VK_LAYER_ENABLES
+          xvfb-run -a bash gradlew --no-daemon --max-workers=2 -PciMinecraft="$MC" ":$MC:fabric:runPortableClientValidation"
+          mkdir -p ci-reports
+          cp "run/$MC/portable-validation/salts-validation-receipt.json" ci-reports/
+          cp -R "run/$MC/portable-validation/screenshots" ci-reports/
+          echo "Packaged Linux client passed 12 modes, including Off, and resource retirement." >> "$GITHUB_STEP_SUMMARY"
       - name: Summarize tests and collect sanitized evidence
         if: always() && !cancelled()
         run: python .github/ci/reports.py "versions/$MC/fabric/build" "loaders/build/$MC"

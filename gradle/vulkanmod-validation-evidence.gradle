@@ -72,7 +72,9 @@ def testEvidence = tasks.register('testValidationEvidence') {
 }
 tasks.named('check') { dependsOn testEvidence }
 
-for (taskName in ['runClientGameTest', 'runPackagedClientValidation']) {
+def validationTasks = ['runClientGameTest', 'runPackagedClientValidation']
+if (tasks.names.contains('runPortableClientValidation')) validationTasks.add('runPortableClientValidation')
+for (taskName in validationTasks) {
     tasks.named(taskName).configure { validationTask ->
         dependsOn testEvidence
         def directory = project.findProperty('vulkanValidationLogDirectory')
@@ -82,13 +84,18 @@ for (taskName in ['runClientGameTest', 'runPackagedClientValidation']) {
         def inherited = filename ? rootProject.file(filename) : null
         def configuredLog = directory ? new File(rootProject.file(directory), project.minecraft_version + '-' + validationTask.name + '.txt')
                 : inherited ? new File(inherited.parentFile, inherited.name + '-' + UUID.randomUUID() + '.txt') : null
-        // Modern parity tests always run all modes, regardless of the VulkanMod filters.
+        // Keep full parity runs independent of the CPU-only client and VulkanMod filters.
+        def portable = validationTask.name == 'runPortableClientValidation'
         String modes = null
-        if (project.hasProperty('vulkanmod_adapter')) {
+        if (portable) {
+            modes = (SaltsValidationEvidence.MODES - ['DLSS_SUPER_RESOLUTION', 'XESS_SUPER_RESOLUTION',
+                    'FSR3_SUPER_RESOLUTION_FRAME_GENERATION']).join(',')
+        } else if (project.hasProperty('vulkanmod_adapter')) {
             def property = project.findProperty('vulkanValidationModes.' + project.minecraft_version)
             modes = property != null ? property.toString() : System.getenv('SALTS_VULKANMOD_TEST_MODES')
         }
         def variables = [:]
+        variables.SALTS_RENDERPEARL_TEST_MODES = portable ? modes : ''
         if (modes != null) variables.SALTS_VULKANMOD_TEST_MODES = modes
         def missing = project.findProperty('vulkanValidationClassicMissing.' + project.minecraft_version)
         if (missing != null) {
@@ -109,7 +116,7 @@ for (taskName in ['runClientGameTest', 'runPackagedClientValidation']) {
             File dir = validationTask instanceof JavaExec ? validationTask.workingDir : validationTask.runDir.get().asFile
             new File(dir, 'salts-validation-result.json')
         }
-        def packaged = validationTask.name == 'runPackagedClientValidation'
+        def packaged = portable || validationTask.name == 'runPackagedClientValidation'
         def artifactDigest = {
             def jar = project.tasks.named(project.minecraft_version.startsWith('26.') ? 'jar' : 'remapJar')
                     .get().archiveFile.get().asFile
@@ -143,7 +150,9 @@ for (taskName in ['runClientGameTest', 'runPackagedClientValidation']) {
         doLast {
             def marker = resultFile()
             if (!marker.isFile()) throw new GradleException("Validation client exited without a result: $marker")
-            SaltsValidationEvidence.result(new JsonSlurper().parse(marker), variables.SALTS_VULKANMOD_RUN_ID, SaltsValidationEvidence.modes(modes))
+            def result = new JsonSlurper().parse(marker)
+            SaltsValidationEvidence.result(result, variables.SALTS_VULKANMOD_RUN_ID, SaltsValidationEvidence.modes(modes))
+            if (portable && !result.skipped.isEmpty()) throw new GradleException("Portable cases skipped: ${result.skipped}")
             if (configuredLog != null) {
                 if (!configuredLog.isFile()) throw new GradleException("Missing Vulkan validation log: $configuredLog")
                 SaltsValidationEvidence.layer(configuredLog.getText('UTF-8'))

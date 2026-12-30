@@ -35,6 +35,9 @@ public final class AntiAliasingParityTest implements FabricClientGameTest {
         String minecraft = FabricLoader.getInstance().getModContainer("minecraft").orElseThrow()
                 .getMetadata().getVersion().getFriendlyString();
         var completed = new com.google.gson.JsonArray();
+        String selection = System.getenv("SALTS_RENDERPEARL_TEST_MODES");
+        var modes = selection == null || selection.isBlank() ? AntiAliasingMode.implementedModes()
+                : java.util.Arrays.stream(selection.split(",")).map(AntiAliasingMode::valueOf).toList();
         boolean improvedTransparency = Boolean.getBoolean("salts.validateImprovedTransparency");
         context.runOnClient(client -> {
             if (improvedTransparency) client.options.improvedTransparency().set(true);
@@ -53,7 +56,7 @@ public final class AntiAliasingParityTest implements FabricClientGameTest {
             world.getServer().runCommand("tp @a 0 -56 -3 0 12");
             world.getServer().runCommand("give @a minecraft:diamond_sword");
             context.waitTicks(80);
-            for (AntiAliasingMode mode : AntiAliasingMode.implementedModes()) {
+            for (AntiAliasingMode mode : modes) {
                 record Start(long generation, long handResolves) {}
                 var before = context.computeOnClient(client -> {
                     var start = new Start(RenderingHealth.lastFrame().generation(),

@@ -32,7 +32,9 @@ Open [Actions → Remote validation](https://github.com/Salt-and-Fries/Salt-s-An
 - **Portable FSR builds** rebuilds the Linux and macOS libraries when the [native implementation](docs/desktop-platforms.md) changes.
 - The job summaries show the tested revision and counts. Download the paired jars from the run's **Artifacts** section, for example `jars-mc26.4.1`. Reports and jars expire after five days.
 
-The Linux and Mac jobs render offscreen frames with the packaged FSR 2 and 3 libraries and check pixel values, quality presets, resizing, mode switching and shutdown. Linux uses Mesa with synchronization validation for FSR. Macs use SwiftShader. The separate client workflows need a running game and hardware that supports the requested features.
+The Linux and Mac jobs render offscreen frames with the packaged FSR 2 and 3 libraries and check pixel values, quality presets, resizing, mode switching and shutdown. Linux uses Mesa with synchronization validation for FSR. Macs use SwiftShader.
+
+The Linux x64 job also launches the packaged 26.4.1 Fabric jar in a test world. It checks all 11 portable modes and Off, releases and recreates render resources, tests the settings menu and saves screenshots and a jar-specific receipt. The full hardware validation task still requires all 15 modes.
 
 ## Project Layout
 

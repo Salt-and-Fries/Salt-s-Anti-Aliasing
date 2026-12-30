@@ -72,10 +72,24 @@ tasks.register('runPackagedClientValidation', SaltsModernProductionClientTask) {
         jvmArgs.add "-Dsalts.dlss.pluginPath=${rootProject.file(project.property('dlssRuntimeDirectory')).absolutePath}"
 }
 
+if (project.minecraft_version == '26.4.1') {
+    tasks.register('runPortableClientValidation', SaltsModernProductionClientTask) {
+        group = 'verification'
+        description = 'Exercises the portable rendering modes in a packaged client on software Vulkan.'
+        dependsOn tasks.named('verifyPublicJar')
+        mods.from tasks.named('jar'), validationJar
+        runDir = rootProject.layout.projectDirectory.dir("run/${project.minecraft_version}/portable-validation")
+        programArgs.addAll '--username', 'Player0', '--version', project.minecraft_version, '--accessToken', 'FabricMC',
+                '--graphicsBackend', 'VULKAN', '--width', '640', '--height', '360'
+        jvmArgs.addAll '-Dfabric.client.gametest', '-Dfabric.client.gametest.modid=salts_anti_aliasing_validation',
+                '-Drenderpearl.vulkan.allowcpudevice=true', '-Dsalts.validateRetirement=true'
+    }
+}
+
 gradle.projectsEvaluated {
-    tasks.named('runPackagedClientValidation') {
+    tasks.withType(SaltsModernProductionClientTask).configureEach {
         rootProject.allprojects.each { target ->
-            mustRunAfter target.tasks.matching { it.name == 'downloadAssets' }
+            if (target.tasks.names.contains('downloadAssets')) mustRunAfter target.tasks.named('downloadAssets')
         }
     }
 }

@@ -43,3 +43,12 @@ The [portable workflow](../.github/workflows/portable.yml) builds the libraries 
 - After a successful trusted native workflow, fetch the built commit and run `python tools/stage_portable.py <run-id>` with the GitHub CLI authenticated. It compares the workflow and source inputs, downloads all four pairs and updates `native/portable-build.json`. Review the hashes, rebuild the jars and run Remote validation. The Windows build attestation is separate.
 
 Hosted rendering uses Mesa on Linux and SwiftShader on macOS. The offscreen tests check output pixels, resource lifetime and fallback behavior. They cannot measure real GPU performance or certify a specific Mac's Metal driver.
+
+To repeat the packaged Linux test with Java 25, Mesa Vulkan, Xvfb and Xauth installed, run the following from the repository root.
+
+```bash
+export VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
+ALSOFT_DRIVERS=null xvfb-run -a bash gradlew -PciMinecraft=26.4.1 :26.4.1:fabric:runPortableClientValidation
+```
+
+This launches a separate test profile with RenderPearl's CPU device option enabled. The receipt in `run/26.4.1/portable-validation` must cover all 12 portable cases including Off. The standard `runPackagedClientValidation` task continues to require all 15 cases, including DLSS, XeSS and frame generation.
