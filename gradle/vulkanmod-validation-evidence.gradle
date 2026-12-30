@@ -77,6 +77,9 @@ if (tasks.names.contains('runPortableClientValidation')) validationTasks.add('ru
 for (taskName in validationTasks) {
     tasks.named(taskName).configure { validationTask ->
         dependsOn testEvidence
+        // A prior game directory cannot prove this launch exercised the current
+        // driver, requested modes or synchronization layer.
+        outputs.upToDateWhen { false }
         def directory = project.findProperty('vulkanValidationLogDirectory')
         def filename = System.getenv('VK_KHRONOS_VALIDATION_LOG_FILENAME')
         // An inherited log is commonly shared by all children of the build.

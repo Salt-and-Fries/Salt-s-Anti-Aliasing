@@ -15,7 +15,7 @@ NeoForge builds use Minecraft's built-in Vulkan renderer. For earlier Minecraft 
 2. Select Vulkan in Minecraft's graphics settings and restart. The NeoForge jar needs no Fabric API, Mod Menu or VulkanMod.
 3. Open the configuration from Mods or Video Settings. To cycle modes, assign a key under Controls. You can reuse your Fabric configuration at `config/salts_anti_aliasing.json`.
 
-The NeoForge and Fabric jars share the renderer, settings, shaders, diagnostics and native integrations. On 26.2 a startup hook releases the OpenGL splash window when Minecraft selects Vulkan. FSR 3 frame generation requires a compatible device and presentation path. The bundled SDK bridges target Windows x64. DLSS needs a separately supplied NVIDIA runtime and compatible hardware.
+The NeoForge and Fabric jars share the renderer, settings, shaders, diagnostics and native integrations. On 26.2 a startup hook releases the OpenGL splash window when Minecraft selects Vulkan. FSR 2 and 3 upscaling includes Linux and macOS libraries. FSR 3 frame generation and XeSS require Windows x64. See [desktop compatibility and Linux DLSS setup](desktop-platforms.md).
 
 ## Building and checking the jars
 
@@ -36,7 +36,9 @@ To build or run a single version from the repository root, use the wrapper direc
 ./gradlew -p loaders -Pmc=26.3 -PsmokeWorld=Sweep runClient
 ~~~
 
-The second command changes settings, exercises available modes and exits. Use a disposable single-player save named `Sweep` in the version's `run/neoforge/<version>/saves/` directory. Supply `-PdlssRuntimeDirectory=build/dlss-release-runtime` to test an external DLSS runtime. The release jars exclude the test code.
+The second command changes settings, exercises available modes and exits. Use a disposable single-player save named `Sweep` in the version's `run/neoforge/<version>/saves/` directory. The asset downloader also needs a JDK 21 toolchain. Complete first-launch accessibility setup before running an unattended sweep. Supply `-PdlssRuntimeDirectory=build/dlss-release-runtime` to test an external DLSS runtime. The release jars exclude the test code.
+
+On WSL with Xvfb and Mesa software Vulkan, set `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe` for the test process to keep the OpenGL splash on Mesa. A mixed WSL Direct3D splash and Mesa Vulkan session can crash inside `libd3d12core.so` at exit. RenderPearl also needs `-Drenderpearl.vulkan.allowcpudevice=true` for software devices. The test logs actual rendered frames under `SALTS_SWEEP` and unsupported choices under `SALTS_UNAVAILABLE`. Verify the process exits successfully after `SALTS_SWEEP_COMPLETE`.
 
 ## Earlier in-game validation for 26.2 through 26.4
 
