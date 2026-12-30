@@ -20,7 +20,14 @@ class VulkanFeatureChainGpuTest {
             var chain = new VulkanFeatureChain(stack, gpu.device.getPhysicalDevice(), create);
             assertTrue(chain.enableOffset("VkPhysicalDeviceFeatures2", VkPhysicalDeviceFeatures2.FEATURES + VkPhysicalDeviceFeatures.SAMPLERATESHADING));
             assertTrue(chain.enable("VkPhysicalDeviceVulkan13Features", "synchronization2"));
-            assertTrue(chain.enable("VkPhysicalDeviceShaderFloat16Int8Features", "shaderFloat16"));
+            // Compare with Vulkan directly. SwiftShader reports no FP16, whereas Mesa
+            // exposes it. The originally requested bit must survive either result.
+            var available = VkPhysicalDeviceVulkan12Features.calloc(stack).sType$Default();
+            VK11.vkGetPhysicalDeviceFeatures2(gpu.device.getPhysicalDevice(),
+                    VkPhysicalDeviceFeatures2.calloc(stack).sType$Default().pNext(available));
+            assertEquals(available.shaderFloat16(),
+                    chain.enable("VkPhysicalDeviceShaderFloat16Int8Features", "shaderFloat16"));
+            assertTrue(chain.enable("VkPhysicalDeviceTimelineSemaphoreFeatures", "timelineSemaphore"));
             chain.finish();
             assertTrue(core.sampleRateShading());
             assertFalse(core.robustBufferAccess());
@@ -38,6 +45,7 @@ class VulkanFeatureChainGpuTest {
             assertTrue(aggregate.dynamicRendering());
             assertTrue(aggregate.synchronization2());
             assertTrue(original.shaderFloat16());
+            assertTrue(original.timelineSemaphore());
         }
     }
 }

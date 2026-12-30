@@ -117,15 +117,9 @@ jobs:
       - name: Prepare Vulkan validation and native tests on Linux
         if: runner.os == 'Linux'
         run: bash .github/ci/linux.sh
-      - name: Select the hosted Mac's SwiftShader Vulkan driver
+      - name: Install pinned SwiftShader on macOS
         if: runner.os == 'macOS'
-        run: |
-          swiftshader=$(find "/Applications/Google Chrome.app" -name libvk_swiftshader.dylib -type f -print -quit)
-          test -f "$swiftshader"
-          lipo -verify_arch "$(uname -m)" "$swiftshader"
-          echo "SALTS_TEST_VULKAN_LIBRARY=$swiftshader" >> "$GITHUB_ENV"
-          echo "SALTS_FSR_TEST_VULKAN=true" >> "$GITHUB_ENV"
-          echo "GPU_VALIDATION=true" >> "$GITHUB_ENV"
+        run: bash .github/ci/macos.sh
       - name: Compile real GLSL and exercise the VulkanMod renderer
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
