@@ -48,6 +48,9 @@ sourceSets.test {
 }
 tasks.test {
     useJUnitPlatform()
+    providers.environmentVariable("SALTS_TEST_VULKAN_LIBRARY").orNull?.let {
+        systemProperty("org.lwjgl.vulkan.libname", it)
+    }
     // New GPU drivers enumerate more extensions than LWJGL 3.3.1's 64 KiB default can hold.
     systemProperty("org.lwjgl.system.stackSize", "512")
     jvmArgs("-Xss4m", "--enable-native-access=ALL-UNNAMED")

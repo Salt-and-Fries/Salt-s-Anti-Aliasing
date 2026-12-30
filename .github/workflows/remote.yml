@@ -57,18 +57,9 @@ jobs:
         with:
           cache-provider: basic
           validate-wrappers: true
-      - name: Select Mesa software Vulkan on Linux
+      - name: Prepare Vulkan validation and native tests on Linux
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
-          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-          test -f "${icds[0]}"
-          echo "VK_DRIVER_FILES=${icds[0]}" >> "$GITHUB_ENV"
-          echo "GPU_VALIDATION=true" >> "$GITHUB_ENV"
-          echo "SALTS_FSR_TEST_VULKAN=true" >> "$GITHUB_ENV"
-          echo "VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation" >> "$GITHUB_ENV"
-          echo "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT" >> "$GITHUB_ENV"
+        run: bash .github/ci/linux.sh
       - name: Run Fabric tests and verify the release jar
         timeout-minutes: 18
         run: |
@@ -123,18 +114,18 @@ jobs:
         with:
           cache-provider: basic
           validate-wrappers: true
-      - name: Select Mesa software Vulkan on Linux
+      - name: Prepare Vulkan validation and native tests on Linux
         if: runner.os == 'Linux'
+        run: bash .github/ci/linux.sh
+      - name: Select the hosted Mac's SwiftShader Vulkan driver
+        if: runner.os == 'macOS'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
-          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-          test -f "${icds[0]}"
-          echo "VK_DRIVER_FILES=${icds[0]}" >> "$GITHUB_ENV"
-          echo "GPU_VALIDATION=true" >> "$GITHUB_ENV"
+          swiftshader=$(find "/Applications/Google Chrome.app" -name libvk_swiftshader.dylib -type f -print -quit)
+          test -f "$swiftshader"
+          lipo -verify_arch "$(uname -m)" "$swiftshader"
+          echo "SALTS_TEST_VULKAN_LIBRARY=$swiftshader" >> "$GITHUB_ENV"
           echo "SALTS_FSR_TEST_VULKAN=true" >> "$GITHUB_ENV"
-          echo "VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation" >> "$GITHUB_ENV"
-          echo "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT" >> "$GITHUB_ENV"
+          echo "GPU_VALIDATION=true" >> "$GITHUB_ENV"
       - name: Compile real GLSL and exercise the VulkanMod renderer
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"

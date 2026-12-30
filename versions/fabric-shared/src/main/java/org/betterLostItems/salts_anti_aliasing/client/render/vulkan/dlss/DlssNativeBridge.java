@@ -33,7 +33,7 @@ final class DlssNativeBridge {
     private String runtimeDescription = "DLSS runtime: not loaded";
 
     String runtimeDescription() {
-        if (!bridgeLoaded) return runtimeDescription;
+        if (!bridgeLoaded || LinuxNgx.HOST) return runtimeDescription;
         String status = !clearLayerRequested ? "disabled by user" : clearLayerActive ? "active" : "inactive";
         return runtimeDescription + " / Vulkan clear layer " + status;
     }
@@ -50,9 +50,14 @@ final class DlssNativeBridge {
         // Verify the complete supported set before System.load can execute any NVIDIA code.
         if (!preInitialized) {
             try {
-                var runtime = DlssRuntimeFiles.validate(Path.of(configuration.pluginPath()));
-                resolvedPluginPath = runtime.directory().toRealPath().toString();
-                runtimeDescription = runtime.release().description();
+                if (LinuxNgx.HOST) {
+                    resolvedPluginPath = LinuxNgx.validate(Path.of(configuration.pluginPath())).toString();
+                    runtimeDescription = "DLSS 310.9.16 / Linux NGX";
+                } else {
+                    var runtime = DlssRuntimeFiles.validate(Path.of(configuration.pluginPath()));
+                    resolvedPluginPath = runtime.directory().toRealPath().toString();
+                    runtimeDescription = runtime.release().description();
+                }
             } catch (java.io.IOException | RuntimeException exception) {
                 MetricsDiagnostics.warnOnce("dlss.invalid-runtime." + configuration.pluginPath() + exception.getMessage(),
                         "dlss.native", "runtime_files_invalid", "reason", exception.getMessage());
@@ -70,7 +75,7 @@ final class DlssNativeBridge {
         if (!preInitialized) {
             int result = preInitializeNative(resolvedPluginPath, configuration.logPath(), configuration.applicationId());
             if (result != 0) {
-                SaltsAntiAliasing.LOGGER.warn("DLSS Streamline preinitialization failed with result {}", result);
+                SaltsAntiAliasing.LOGGER.warn("DLSS preinitialization failed with result {}", result);
                 return DlssRuntimeStatus.INITIALIZATION_FAILED;
             }
             preInitialized = true;
@@ -236,7 +241,7 @@ final class DlssNativeBridge {
         if (bridgeLoaded) return bridgePath.equals(lastBridgePath);
         if (!lastBridgePath.isEmpty()) return false;
 
-        if (!loadStreamlineInterposer(pluginPath)) {
+        if (!LinuxNgx.HOST && !loadStreamlineInterposer(pluginPath)) {
             return false;
         }
 
@@ -246,7 +251,7 @@ final class DlssNativeBridge {
             if (abiVersionNative() != 6) {
                 throw new UnsatisfiedLinkError("DLSS bridge ABI 6 required. Rebuild the bridge and restart Minecraft.");
             }
-            clearLayerRequested = !Boolean.getBoolean("salts.dlss.disableClearCompatibility");
+            clearLayerRequested = !LinuxNgx.HOST && !Boolean.getBoolean("salts.dlss.disableClearCompatibility");
             if (clearLayerRequested) {
                 try {
                     if (!enableClearCompatibilityNative(DlssClearCompatibility.prepare(bridgePath).toString()))
@@ -255,7 +260,7 @@ final class DlssNativeBridge {
                     SaltsAntiAliasing.LOGGER.warn("DLSS clear synchronization compatibility could not be enabled", exception);
                     return false;
                 }
-            } else {
+            } else if (!LinuxNgx.HOST) {
                 SaltsAntiAliasing.LOGGER.warn("DLSS clear synchronization layer explicitly disabled");
             }
             bridgeLoaded = true;
@@ -326,7 +331,7 @@ final class DlssNativeBridge {
     }
 
     void present(long queue, long presentInfo, boolean after) {
-        if (initialized) {
+        if (initialized && !LinuxNgx.HOST) {
             int result = presentNative(queue, presentInfo, after);
             if (result != 0) MetricsDiagnostics.warnOnce("dlss.present." + result,
                     "dlss.native", "present_bookkeeping_failed", "result", result);
@@ -339,7 +344,7 @@ final class DlssNativeBridge {
     private static native long[] clearCompatibilityStatisticsNative();
 
     long[] clearCompatibilityStatistics() {
-        return bridgeLoaded ? clearCompatibilityStatisticsNative() : new long[2];
+        return bridgeLoaded && !LinuxNgx.HOST ? clearCompatibilityStatisticsNative() : new long[2];
     }
     private static native int presentNative(long queue, long presentInfo, boolean after);
 

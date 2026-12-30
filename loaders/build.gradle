@@ -106,8 +106,20 @@ processResources {
     }
 }
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+// Mojang doesn't publish the linux-arm64 native classifiers. Resolve just the
+// ABI-matched upstream natives separately so NeoForge keeps its Mojang Java classes.
+if (System.getProperty('os.name') == 'Linux' && System.getProperty('os.arch') in ['aarch64', 'arm64']) {
+    def armNatives = configurations.create('linuxArmTestNatives') { transitive = false }
+    ['lwjgl', 'lwjgl-shaderc', 'lwjgl-vma'].each { lib ->
+        dependencies.add(armNatives.name, "org.lwjgl:$lib:3.4.3:natives-linux-arm64")
+    }
+    tasks.named('test') { classpath += armNatives }
+}
+
 test {
     useJUnitPlatform()
+    def testVulkan = providers.environmentVariable('SALTS_TEST_VULKAN_LIBRARY').orNull
+    if (testVulkan) systemProperty 'org.lwjgl.vulkan.libname', testVulkan
     systemProperty 'salts.test.minecraft', mc
     systemProperty 'salts.test.loader', 'neoforge'
     jvmArgs '--enable-native-access=ALL-UNNAMED'

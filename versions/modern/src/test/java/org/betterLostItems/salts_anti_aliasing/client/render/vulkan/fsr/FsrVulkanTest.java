@@ -2,6 +2,8 @@ package org.betterLostItems.salts_anti_aliasing.client.render.vulkan.fsr;
 
 import org.betterLostItems.salts_anti_aliasing.client.config.FsrQualityPreset;
 import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.VulkanNativeDeviceInfo;
+import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.dlss.DlssVulkanDeviceInfo;
+import org.betterLostItems.salts_anti_aliasing.client.render.vulkan.dlss.LinuxNgxTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.lwjgl.system.MemoryStack;
@@ -31,6 +33,9 @@ final class FsrVulkanTest {
         var config = new FsrNativeConfiguration(resource(host, host.bridge()), resource(host, host.runtime()), "");
         try (var stack = MemoryStack.stackPush()) {
             createDevice(stack);
+            if (System.getenv("SALTS_TEST_NGX_BRIDGE") != null)
+                LinuxNgxTest.checkNonNvidiaDevice(new DlssVulkanDeviceInfo(info.instance(), info.physicalDevice(),
+                        info.device(), info.graphicsQueue(), info.graphicsQueueFamily()));
             for (int version : new int[]{2, 3, 2}) {
                 assertEquals(FsrRuntimeStatus.UPSCALING_READY, fsr.configure(config, info));
                 assertFalse(fsr.isFrameGenerationSwapchainActive());
