@@ -113,8 +113,9 @@ if (System.getProperty('os.name') == 'Linux' && System.getProperty('os.arch') in
     def modules = ['lwjgl', 'lwjgl-shaderc', 'lwjgl-vma']
     // ModDev adds Mojang's Maven repository first, which has the module POM
     // but no ARM64 artifacts. Resolve these exact upstream releases from Central.
+    def upstreamLwjgl = repositories.mavenCentral { name = 'LwjglArmCentral' }
     repositories.exclusiveContent {
-        forRepository { maven { name = 'LwjglArmCentral'; url = uri('https://repo.maven.apache.org/maven2/') } }
+        forRepositories(upstreamLwjgl)
         filter { modules.each { lib -> includeVersion('org.lwjgl', lib, '3.4.3') } }
     }
     modules.each { lib ->
